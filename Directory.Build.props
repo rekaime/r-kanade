@@ -1,0 +1,41 @@
+<Project>
+  <!-- 允许开发者通过根目录 local.props 自定义本机游戏/工具箱目录（local.props 已加入 .gitignore） -->
+  <Import Project="$(MSBuildThisFileDirectory)local.props" Condition="Exists('$(MSBuildThisFileDirectory)local.props')" />
+
+  <PropertyGroup>
+    <RepoRoot>$(MSBuildThisFileDirectory)</RepoRoot>
+
+    <!-- 默认路径（支持通过 local.props 或环境变量覆盖，回退探测常见 Steam 安装目录） -->
+    <AstralPartyGameDir Condition="'$(AstralPartyGameDir)' == ''">$(ASTRAL_PARTY_GAME_DIR)</AstralPartyGameDir>
+    <AstralPartyGameDir Condition="'$(AstralPartyGameDir)' == '' and Exists('C:\Program Files (x86)\Steam\steamapps\common\Astral Party\8vJXn6CN\AstralParty_ModLoader\sdk\CesiumLoader.SDK.dll')">C:\Program Files (x86)\Steam\steamapps\common\Astral Party\8vJXn6CN</AstralPartyGameDir>
+
+    <AstralPartyToysDir Condition="'$(AstralPartyToysDir)' == ''">$(ASTRAL_PARTY_TOYS_DIR)</AstralPartyToysDir>
+
+    <!-- 优先使用工作区 refs/（通过 scripts/sync-refs.ps1 同步），未同步时自动回退到本机配置目录 -->
+    <CesiumSdkDir Condition="'$(CesiumSdkDir)' == '' and Exists('$(RepoRoot)refs\sdk\CesiumLoader.SDK.dll')">$(RepoRoot)refs\sdk\</CesiumSdkDir>
+    <CesiumSdkDir Condition="'$(CesiumSdkDir)' == '' and '$(AstralPartyGameDir)' != '' and Exists('$(AstralPartyGameDir)\AstralParty_ModLoader\sdk\CesiumLoader.SDK.dll')">$(AstralPartyGameDir)\AstralParty_ModLoader\sdk\</CesiumSdkDir>
+
+    <GameRefsDir Condition="'$(GameRefsDir)' == '' and Exists('$(RepoRoot)refs\game\AstralParty.Runtime.dll')">$(RepoRoot)refs\game\</GameRefsDir>
+    <GameRefsDir Condition="'$(GameRefsDir)' == '' and '$(AstralPartyToysDir)' != '' and Exists('$(AstralPartyToysDir)\Protocol\AstralParty.Runtime.dll')">$(AstralPartyToysDir)\Protocol\</GameRefsDir>
+
+    <CesiumAnalyzersPath Condition="'$(CesiumAnalyzersPath)' == '' and Exists('$(RepoRoot)refs\sdk\CesiumLoader.Analyzers.dll')">$(RepoRoot)refs\sdk\CesiumLoader.Analyzers.dll</CesiumAnalyzersPath>
+
+    <!-- 所有 CesiumLoader 模组统一编译目标与确定性构建选项 -->
+    <LangVersion>latest</LangVersion>
+    <Nullable>disable</Nullable>
+    <Deterministic>true</Deterministic>
+    <DebugType>portable</DebugType>
+  </PropertyGroup>
+
+  <!-- 若已同步官方 Roslyn 静态分析器（CesiumLoader.Analyzers.dll），编译期自动挂载拦截 HybridCLR 红线 -->
+  <ItemGroup Condition="'$(CesiumAnalyzersPath)' != '' and Exists('$(CesiumAnalyzersPath)')">
+    <Analyzer Include="$(CesiumAnalyzersPath)" />
+  </ItemGroup>
+
+  <Target Name="VerifyModReferences" BeforeTargets="BeforeBuild">
+    <Error Condition="'$(CesiumSdkDir)' == '' or !Exists('$(CesiumSdkDir)CesiumLoader.SDK.dll')"
+           Text="未找到 CesiumLoader.SDK.dll。请复制 local.props.example 为 local.props 配置路径，或运行 scripts\sync-refs.ps1。" />
+    <Error Condition="'$(GameRefsDir)' == '' or !Exists('$(GameRefsDir)AstralParty.Runtime.dll')"
+           Text="未找到 AstralParty.Runtime.dll。请复制 local.props.example 为 local.props 配置路径，或运行 scripts\sync-refs.ps1。" />
+  </Target>
+</Project>

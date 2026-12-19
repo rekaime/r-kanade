@@ -1,0 +1,24 @@
+{
+  "enabled": true,
+  "returnMatchTeam": true,
+  "rejoinMatchTeamIfRemoved": true,
+  "returnCustomRoom": true,
+  "_comments": {
+    "enabled": {
+      "zh-Hans": "启用模组",
+      "en": "Enable mod"
+    },
+    "returnMatchTeam": {
+      "zh-Hans": "【匹配】重连打完后自动回队",
+      "en": "[Match] Auto return to team after reconnect"
+    },
+    "rejoinMatchTeamIfRemoved": {
+      "zh-Hans": "【匹配】已被移出时尝试凭队号重进",
+      "en": "[Match] Try rejoining team if removed"
+    },
+    "returnCustomRoom": {
+      "zh-Hans": "【自定义】重连打完后自动回房",
+      "en": "[Custom] Auto return to room after reconnect"
+    }
+  }
+}

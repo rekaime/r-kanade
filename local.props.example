@@ -1,0 +1,7 @@
+<Project>
+  <!-- 复制本文件为 local.props 并按本机实际目录修改（local.props 已加入 .gitignore，不会入库） -->
+  <PropertyGroup>
+    <AstralPartyGameDir>C:\Program Files (x86)\Steam\steamapps\common\Astral Party\8vJXn6CN</AstralPartyGameDir>
+    <AstralPartyToysDir>C:\Path\To\AstralParty.Toys</AstralPartyToysDir>
+  </PropertyGroup>
+</Project>

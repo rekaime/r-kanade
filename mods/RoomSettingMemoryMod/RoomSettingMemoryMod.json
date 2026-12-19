@@ -1,0 +1,14 @@
+{
+  "id": "RoomSettingMemoryMod",
+  "name": "记到起房间配置",
+  "version": "1.0.2",
+  "author": "rekaime",
+  "description": "记住你每个模式上次开局的难度、地图和房间规则，重启游戏也不用每次重选；不同模式分开记录互不打架，想自动填回哪些项全由你勾选。",
+  "permissions": 9,
+  "sdkVersion": "4.4.0",
+  "platforms": [
+    "windows",
+    "android"
+  ],
+  "dependencies": []
+}

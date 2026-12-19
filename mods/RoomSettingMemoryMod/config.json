@@ -1,0 +1,64 @@
+{
+  "enabled": true,
+  "recordOnlyAsHost": false,
+  "rememberRoomDifficulty": true,
+  "rememberRoomMap": false,
+  "rememberRoomThinkTime": false,
+  "rememberRoomGameSpeed": false,
+  "rememberRoomUpgrade": false,
+  "rememberRoomLabel": false,
+  "rememberRoomPassword": false,
+  "rememberMatchDifficulty": true,
+  "rememberMatchMap": false,
+  "rememberMatchGameMode": false,
+  "_comments": {
+    "enabled": {
+      "zh-Hans": "启用模组",
+      "en": "Enable mod"
+    },
+    "recordOnlyAsHost": {
+      "zh-Hans": "仅房主开局时记录（关闭则跟房也会记）",
+      "en": "Record only when hosting (off: also record when joining)"
+    },
+    "rememberRoomDifficulty": {
+      "zh-Hans": "【自定义】难度",
+      "en": "[Custom] Difficulty"
+    },
+    "rememberRoomMap": {
+      "zh-Hans": "【自定义】地图",
+      "en": "[Custom] Map"
+    },
+    "rememberRoomThinkTime": {
+      "zh-Hans": "【自定义】思考时间",
+      "en": "[Custom] Think Time"
+    },
+    "rememberRoomGameSpeed": {
+      "zh-Hans": "【自定义】游戏速度",
+      "en": "[Custom] Game Speed"
+    },
+    "rememberRoomUpgrade": {
+      "zh-Hans": "【自定义】升级条件",
+      "en": "[Custom] Upgrade Condition"
+    },
+    "rememberRoomLabel": {
+      "zh-Hans": "【自定义】房间标签",
+      "en": "[Custom] Room Label"
+    },
+    "rememberRoomPassword": {
+      "zh-Hans": "【自定义】房间密码（关闭会清空已存密码）",
+      "en": "[Custom] Room Password (clears saved password when off)"
+    },
+    "rememberMatchDifficulty": {
+      "zh-Hans": "【匹配】PVE 难度",
+      "en": "[Match] PVE Difficulty"
+    },
+    "rememberMatchMap": {
+      "zh-Hans": "【匹配】地图",
+      "en": "[Match] Map"
+    },
+    "rememberMatchGameMode": {
+      "zh-Hans": "【匹配】PVP 模式",
+      "en": "[Match] PVP Mode"
+    }
+  }
+}

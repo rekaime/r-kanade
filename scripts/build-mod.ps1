@@ -1,0 +1,114 @@
+﻿<#
+.SYNOPSIS
+    编译指定模组并按 AstralParty.Toys / Forge 标准布局打包到 dist/，可选部署到游戏 mods/ 目录。
+.EXAMPLE
+    .\scripts\build-mod.ps1 -ModId RoomSettingMemoryMod
+    .\scripts\build-mod.ps1 -ModId ReconnectReturnTeamMod -Deploy
+#>
+param(
+    [Parameter(Mandatory = $true)]
+    [string]$ModId,
+    [ValidateSet("Release", "Debug")]
+    [string]$Configuration = "Release",
+    [switch]$Deploy,
+    [string]$GameDir = ""
+)
+
+$ErrorActionPreference = "Stop"
+
+if (-not (Get-Command dotnet -ErrorAction SilentlyContinue)) {
+    throw "未检测到 dotnet 命令，请先安装 .NET 10 SDK（例如：winget install Microsoft.DotNet.SDK.10）并重启终端。"
+}
+
+$repoRoot = Split-Path -Parent $PSScriptRoot
+$modDir = Join-Path $repoRoot "mods\$ModId"
+$csproj = Join-Path $modDir "$ModId.csproj"
+if (-not (Test-Path $csproj)) {
+    throw "找不到模组项目文件：$csproj"
+}
+
+Write-Host "=== 编译 $ModId ($Configuration) ==="
+dotnet build $csproj -c $Configuration
+if ($LASTEXITCODE -ne 0) {
+    throw "编译失败（退出码 $LASTEXITCODE）。"
+}
+
+$outDir = Join-Path $modDir "bin\$Configuration\netstandard2.0"
+$dllPath = Join-Path $outDir "$ModId.dll"
+if (-not (Test-Path $dllPath)) {
+    throw "编译完成但未找到主程序集：$dllPath"
+}
+
+$sidecarSrc = Join-Path $modDir "$ModId.json"
+$version = "1.0.0"
+if (Test-Path $sidecarSrc) {
+    $meta = Get-Content $sidecarSrc -Raw -Encoding UTF8 | ConvertFrom-Json
+    if ($meta.version) { $version = $meta.version }
+}
+
+$stageRoot = Join-Path $repoRoot "dist\_stage\$ModId"
+$stageModDir = Join-Path $stageRoot $ModId
+if (Test-Path $stageRoot) { Remove-Item $stageRoot -Recurse -Force }
+New-Item -ItemType Directory -Force -Path $stageModDir | Out-Null
+
+Copy-Item $dllPath $stageModDir -Force
+$pdbPath = Join-Path $outDir "$ModId.pdb"
+if (Test-Path $pdbPath) { Copy-Item $pdbPath $stageModDir -Force }
+if (Test-Path $sidecarSrc) { Copy-Item $sidecarSrc $stageModDir -Force }
+
+$defaultConfig = Join-Path $modDir "config.json"
+if (Test-Path $defaultConfig) { Copy-Item $defaultConfig $stageModDir -Force }
+
+$modReadme = Join-Path $modDir "README.md"
+if (Test-Path $modReadme) { Copy-Item $modReadme $stageModDir -Force }
+
+$rootLicense = Join-Path $repoRoot "LICENSE"
+if (Test-Path $rootLicense) { Copy-Item $rootLicense $stageModDir -Force }
+
+$zipDir = Join-Path $repoRoot "dist"
+New-Item -ItemType Directory -Force -Path $zipDir | Out-Null
+$zipPath = Join-Path $zipDir "$ModId-$version.zip"
+if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
+Compress-Archive -Path $stageModDir -DestinationPath $zipPath -CompressionLevel Optimal
+Write-Host "[OK] 已生成标准分发包：$zipPath"
+
+if ($Deploy) {
+    if ([string]::IsNullOrWhiteSpace($GameDir)) { $GameDir = $env:ASTRAL_PARTY_GAME_DIR }
+    if ([string]::IsNullOrWhiteSpace($GameDir)) {
+        $localPropsPath = Join-Path $repoRoot "local.props"
+        if (Test-Path $localPropsPath) {
+            try {
+                [xml]$doc = Get-Content $localPropsPath -Raw -Encoding UTF8
+                $node = $doc.SelectSingleNode("//PropertyGroup/AstralPartyGameDir")
+                if ($node) { $GameDir = $node.InnerText.Trim() }
+            } catch {}
+        }
+    }
+    if ([string]::IsNullOrWhiteSpace($GameDir)) {
+        $defaultSteam = "C:\Program Files (x86)\Steam\steamapps\common\Astral Party\8vJXn6CN"
+        if (Test-Path $defaultSteam) { $GameDir = $defaultSteam }
+    }
+    if ([string]::IsNullOrWhiteSpace($GameDir) -or -not (Test-Path $GameDir)) {
+        throw "未找到游戏目录，请传入 -GameDir、设置 ASTRAL_PARTY_GAME_DIR 或配置 local.props。"
+    }
+
+    $running = Get-Process -Name "AstralParty_CN", "AstralParty" -ErrorAction SilentlyContinue
+    if ($running) {
+        Write-Warning "检测到游戏正在运行，请先退出游戏再执行 -Deploy（或改用 AstralParty.Toys 导入 $zipPath）。"
+        return
+    }
+
+    $destModDir = Join-Path $GameDir "AstralParty_ModLoader\mods\$ModId"
+    New-Item -ItemType Directory -Force -Path $destModDir | Out-Null
+
+    Copy-Item $dllPath $destModDir -Force
+    if (Test-Path $pdbPath) { Copy-Item $pdbPath $destModDir -Force }
+    if (Test-Path $sidecarSrc) { Copy-Item $sidecarSrc $destModDir -Force }
+
+    # 与 AstralParty.Toys 导入语义一致：已有玩家 config.json 时保留不覆盖
+    $destConfig = Join-Path $destModDir "config.json"
+    if ((Test-Path $defaultConfig) -and -not (Test-Path $destConfig)) {
+        Copy-Item $defaultConfig $destModDir -Force
+    }
+    Write-Host "[OK] 已部署至：$destModDir"
+}
