@@ -1,18 +1,14 @@
-# RoomSettingMemoryMod（记到起房间配置）
+# 记到起房间配置
 
-记住你每个模式上次开局的难度、地图和房间规则，重启游戏也不用每次重选；不同模式分开记录互不打架，想自动填回哪些项全由你勾选。
+可爱睦头人帮你默认选好上次对局的难度，快说谢谢睦头人
 
-## 工作时机
+## 怎么用
 
-- **开局记录**：订阅 `StartGameS2CRPC`（自定义房间开局）、`StartMatchS2CRPC` / `MatchSuccessS2CRPC`（匹配开局），将当前模式的真实配置按模式 ID 保存到 `state.json`。
-- **进入同模式载入**：订阅 `UIManager.signal.showPanel`（进入房间列表 / 匹配入口）、`QueryRoomS2CRPC`（切换房间列表模式标签）与 `CreateMatchTeamS2CRPC`（进入匹配队伍），把该模式上次开局记录注入游戏原生 `RoomDefaultSetting`。
+- **开局自动记**：正常开了一局（自定义房间或匹配都行），顺手记下这局的配置。
+- **进房自动填**：下次再进同一个模式（哪怕重启过游戏），会自动带出上次的设置，不同模式分开记。
 
-## 可配置项（`config.json`，支持热重载）
+## 都能记哪些？
 
-- **通用**：`enabled`（总开关）、`recordOnlyAsHost`（自定义房间仅当房主时记录，默认 `false`）
-- **自定义房间**（默认仅开启难度）：
-  - `rememberRoomDifficulty`（默认 `true`）
-  - `rememberRoomMap`、`rememberRoomThinkTime`、`rememberRoomGameSpeed`、`rememberRoomUpgrade`、`rememberRoomLabel`、`rememberRoomPassword`（均默认 `false`；关闭密码记忆时自动清理已存密码）
-- **匹配大厅**（默认仅开启 PVE 难度）：
-  - `rememberMatchDifficulty`（默认 `true`）
-  - `rememberMatchMap`、`rememberMatchGameMode`（默认 `false`）
+默认只开了 **自定义难度** 和 **匹配 PVE 难度**，干净省心。
+如果想顺便记地图、思考时间、游戏速度、升级条件、房间标签甚至房间密码，在工具箱的模组配置里按需勾选就好。
+怕跟别人房把自己的习惯覆盖掉的话，把「仅房主开局时记录」勾上就好。

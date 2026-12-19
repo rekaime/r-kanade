@@ -4,7 +4,7 @@
   "version": "1.0.3",
   "author": "rekaime",
   "description": "闪退重连打完这局后，别把我一个人丢在大厅！自动帮你把断掉的队伍或房间状态接回来，无缝回到原组队房间。",
-  "permissions": 521,
+  "permissions": 11,
   "sdkVersion": "4.4.0",
   "platforms": [
     "windows",
