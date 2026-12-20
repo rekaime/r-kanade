@@ -82,7 +82,7 @@ namespace ReconnectReturnTeamMod
         private ReconnectSession _session;
 
         public override string Name => "不要把我一个人留在这绝望的地方口牙";
-        public override string Version => "1.0.3";
+        public override string Version => "1.0.4";
         public override string Author => "rekaime";
         public override string Description => "闪退重连打完这局后，别把我一个人丢在大厅！自动帮你把断掉的队伍或房间状态接回来，无缝回到原组队房间。";
 
@@ -120,6 +120,13 @@ namespace ReconnectReturnTeamMod
             ReconnectConfig.PopulateDefaults(Config);
             Config.SaveIfDirty();
             _cfg.LoadFrom(Config);
+
+            if (!_cfg.Enabled && _session != null)
+            {
+                _session = null;
+                Log.Info("重连回队配置已热重载（enabled=False，已清空当前活动重连会话）。");
+                return;
+            }
 
             Log.Info("重连回队配置已热重载（enabled=" + _cfg.Enabled + "）。");
         }
