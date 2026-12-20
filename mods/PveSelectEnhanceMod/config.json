@@ -1,0 +1,24 @@
+{
+  "enabled": true,
+  "monsterCountThreshold": 5,
+  "categoryNameStrokeColorHex": "#BE185D",
+  "categoryNameColorHex": "",
+  "_comments": {
+    "enabled": {
+      "zh-Hans": "启用模组",
+      "en": "Enable mod"
+    },
+    "monsterCountThreshold": {
+      "zh-Hans": "【怪物折叠】至少存在多少只怪时触发折叠（最小值 1）",
+      "en": "[Monster Grouping] Minimum monster count to trigger grouping (min 1)"
+    },
+    "categoryNameStrokeColorHex": {
+      "zh-Hans": "【怪物折叠】自定义名称描边颜色",
+      "en": "[Monster Grouping] Custom category title outline color (#RRGGBB, empty keeps default)"
+    },
+    "categoryNameColorHex": {
+      "zh-Hans": "【怪物折叠】自定义名称颜色",
+      "en": "[Monster Grouping] Custom category title text color (#RRGGBB, empty keeps default)"
+    }
+  }
+}
