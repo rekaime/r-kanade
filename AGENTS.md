@@ -32,12 +32,14 @@
    - 持久化状态涉及账号关联时校验 `playerId`，避免同机跨账号串状态；
    - 切场、结算、退房与重连判定以权威 `SceneType` / ID / 枚举为准，严禁单排误触发组队回房或被踢/主动退出后反复拉回；
    - 联机玩法严禁与 `SinglePlayer.*` 混用；自动化代打类模组仅限本地自用，禁止投稿至 Forge 公共工坊。
-4. **防闪退安全降级**
-   - 限定地图、已下线活动、未解锁难度或损坏的本地 JSON，一律安全回退到游戏默认值，禁止未捕获异常导致闪退或卡界面。
+4. **防闪退安全降级与引擎高频坑**
+   - 限定地图、已下线活动、未解锁难度或损坏的本地 JSON，一律安全回退到游戏默认值，禁止未捕获异常导致闪退或卡界面；
+   - 加载游戏 Addressables 贴图（如怪物立绘）必须通过 `UIObjectFactory.NewObject(ObjectType.Loader)` / `UI.TextureLoader`，严禁用裸 `new GLoader()`（会渲染空白）；模组自有 `NTexture` 则用基础 `GLoader` 并在销毁前显式置空 `texture = null`。
 5. **性能与生命周期收束**
-   - 优先事件驱动（`GameEvents`、`UIManager` 信号、`OnSceneLoaded`），避免无意义的 `OnUpdate()` 高频轮询与每帧反射；
+   - 优先事件驱动（`GameEvents`、`UIManager` 信号、`Core.Scene.SceneManager.inst.currentType.AddListener`），避免无意义的 `OnUpdate()` 高频轮询与每帧反射；
+   - **时序注意**：Unity `OnSceneLoaded`（含预加载 `PreLoadBattleSceneAsync`）可能早于官方 `SceneManager.currentType` 切换，跟踪战斗态必须订阅 `currentType.AddListener` 而非只在 `OnSceneLoaded` 读一次；
    - 重试逻辑必须设明确上限（如至多一次），杜绝死循环；
-   - 自建原生资源、协程、句柄与后台线程须在切场与 `ModBase.OnUnload()` 时释放；`OnConfigChanged()` 关闭开关时应即时停用/撤销效果。
+   - 自建原生资源、协程、句柄与后台线程须在切场与 `ModBase.OnUnload()` 时释放；`OnConfigChanged()` 关闭 `enabled` 开关时必须即时清理活动会话并撤销/恢复原版效果。
 6. **隐私与凭据零入库**
    - 严禁提交本机绝对路径（如 `C:\Users\<name>\...`）、`local.props`、运行态文件（`state.json`、`session.json`）、账号凭据（`account.auth`/`account.key`）、观战码 `watchCode` 或任何平台 Token（`fhy_*`、`ghp_*`）。
 
@@ -52,7 +54,7 @@
   1. 直接决定是否闪退、死循环或资产误操作的状态机边界（如重连至多触发一次、被踢/主动退出熔断、非法难度降级）；
   2. 跨版本持久化序列化与异常恢复（如 64 位 ID 序列化、损坏 JSON 容错、跨账号隔离）；
   3. 复杂纯计算/策略决策内核（如单人模式的路径/出牌求解器）。
-- **日常默认验收链路**：`dotnet build -c Release`（0 警告 0 错误）+ `apcsm check`（0 警告）+ `apcsm verify` + 关键场景游戏日志抽查。
+- **日常默认验收链路**：`.\scripts\preflight.ps1 -ModId <ModId> -CheckLogs`（一键串行版本一致性、Release 0 警告编译、包审查与默认配置摘要、`apcsm check`/`verify`、零框架纯逻辑回归 `scripts/test-logic.ps1` 与最近游戏日志抽查）。
 
 ---
 
@@ -72,14 +74,18 @@
 
 ---
 
-## 5. 文案、元数据与提交门禁
+## 5. 开发脚手架、发版体检与提交门禁
 
-- **唯一真源**：版本号、名称、权限与平台写在 `mods/<ModId>/AssemblyInfo.cs` 的 `[assembly: ModManifest(...)]`，默认配置与中文注释写在 `[ModConfigDefaults]`；改动后运行 `apcsm sync mods\<ModId>` 同步 sidecar 与 `config.json`。
+- **唯一真源与版本四处一致**：版本号、名称、权限与平台以 `mods/<ModId>/AssemblyInfo.cs` 为准，且须与 `<ModId>.csproj`（`<Version>`）、`ModEntry.Version`、`<ModId>.json` 保持完全一致；改动后运行 `apcsm sync mods\<ModId>` 同步 sidecar 与 `config.json`（注意 `apcsm sync` 会保留既有 `config.json` 值，修改默认值后须核对包审查摘要）。
 - **玩家文案风格**：`config.json` 与模组 `README.md` 面向玩家撰写，追求简短直白、自然生动，避免在玩家文档中堆砌底层 RPC / 类名等工程汇报术语。
+- **高频快捷命令**：
+  - 新建模组骨架：`.\scripts\new-mod.ps1 -ModId <ModId> -Name "<中文名>"`
+  - 纯逻辑关键链路回归：`.\scripts\test-logic.ps1`
+  - 发版/投稿前一键体检：`.\scripts\preflight.ps1 -ModId <ModId> [-CoverPath <封面图>] [-CheckLogs]`
 - **Git Hooks 门禁（首次克隆或换机执行一次）**：
   ```powershell
   .\scripts\setup-hooks.ps1
   ```
-  - `pre-commit`（< 2 秒）：仅扫暂存区，负责隐私/路径/凭据阻断、禁入二进制拦截、权限与源码一致性、sidecar 同步校验、`.csproj` `<Private>false</Private>` 检查、高危模式/测试新增/高分图片提醒。
+  - `pre-commit`（< 2 秒）：仅扫暂存区，负责隐私/路径/凭据阻断、禁入二进制拦截、四处版本号一致性、`Network`/`GameActions` 权限与源码一致性、sidecar 同步校验、`.csproj` `<Private>false</Private>` 检查、高危模式/引擎踩坑/测试新增/高分图片提醒。
   - `pre-push`（仅针对本次推送涉及的模组）：自动执行 `build-mod.ps1`（含 `Release` 编译与分发包审查）+ `apcsm check` + `apcsm verify`。
   - 遇到钩子拦截须排查根因，禁止使用 `--no-verify` 绕过。

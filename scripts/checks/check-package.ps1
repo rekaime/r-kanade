@@ -160,6 +160,35 @@ Write-Host ("=== 包审查摘要：{0} ===" -f $zipFileInfo.Name) -ForegroundCol
 Write-Host ("  总压缩体积：{0} KB | 文件数：{1} | 代码(未压)：{2} KB | 图片(未压)：{3} KB ({4} 张) | 其他：{5} KB" -f `
     $zipSizeKB, $entries.Count, [Math]::Round($codeBytes / 1KB, 1), [Math]::Round($imageBytes / 1KB, 1), $imageCount, [Math]::Round($otherBytes / 1KB, 1))
 
+# 5. 输出包内 config.json 默认值摘要，防止把本地测试值（如 threshold=1）误带进正式包
+$cfgSummary = $null
+$zaCfg = [System.IO.Compression.ZipFile]::OpenRead($resolvedZip)
+try {
+    $cfgEntry = $zaCfg.Entries | Where-Object { ($_.FullName -replace "\\", "/").ToLowerInvariant() -eq ("$ModId/config.json").ToLowerInvariant() } | Select-Object -First 1
+    if ($null -ne $cfgEntry) {
+        $sr = New-Object System.IO.StreamReader($cfgEntry.Open(), [System.Text.Encoding]::UTF8)
+        try {
+            $cfgObj = $sr.ReadToEnd() | ConvertFrom-Json
+            $pairs = New-Object System.Collections.Generic.List[string]
+            foreach ($prop in $cfgObj.PSObject.Properties) {
+                if ($prop.Name -eq "_comments") { continue }
+                $valStr = if ($null -eq $prop.Value) { "null" } elseif ($prop.Value -is [string]) { "`"$($prop.Value)`"" } else { "$($prop.Value)" }
+                $pairs.Add(("{0}={1}" -f $prop.Name, $valStr))
+            }
+            if ($pairs.Count -gt 0) { $cfgSummary = $pairs -join ", " }
+        } finally {
+            $sr.Close()
+        }
+    }
+} catch {
+    $warnings.Add("解析包内 config.json 失败：$($_.Exception.Message)")
+} finally {
+    $zaCfg.Dispose()
+}
+if (-not [string]::IsNullOrEmpty($cfgSummary)) {
+    Write-Host ("  默认配置：{0}" -f $cfgSummary) -ForegroundColor DarkGray
+}
+
 foreach ($w in $warnings) {
     Write-Host ("[WARN][Package] $w") -ForegroundColor Yellow
 }

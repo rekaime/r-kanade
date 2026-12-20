@@ -14,7 +14,10 @@ astral-party-toys/
 ├── scripts/
 │   ├── setup-hooks.ps1          # 一键启用 .githooks/ 提交与推送审查
 │   ├── sync-refs.ps1            # 将本机 SDK 与游戏程序集只读同步到 refs/
+│   ├── new-mod.ps1              # 一键生成新模组标准骨架并注册到 .sln
 │   ├── build-mod.ps1            # 编译、按规范打包 dist/<ModId>-<ver>.zip、自动包审查、可选部署
+│   ├── test-logic.ps1           # 零框架关键纯逻辑回归（边界条件与序列化容错）
+│   ├── preflight.ps1            # 发版/投稿前一键体检（版本、构建、审查、回归、封面与日志）
 │   ├── downsample-image.ps1     # 可选：高分辨率图片一键下采样/裁剪为轻量图标
 │   └── checks/                  # pre-commit / pre-push / 包与图片分辨率审查脚本
 └── mods/
@@ -40,18 +43,21 @@ astral-party-toys/
 # 0. 首次克隆或换机启用 Git 提交/推送审查钩子
 .\scripts\setup-hooks.ps1
 
-# 1. 可选：将本机 SDK 与游戏引用只读同步到工作区 refs/（未同步时 Directory.Build.props 也会自动回退定位）
+# 1. 新建一个符合规范的模组骨架（自动加入 .sln 并同步 sidecar/config.json）
+.\scripts\new-mod.ps1 -ModId MyNewMod -Name "我的新模组" -Description "一句话说明用途"
+
+# 2. 可选：将本机 SDK 与游戏引用只读同步到工作区 refs/（未同步时 Directory.Build.props 也会自动回退定位）
 .\scripts\sync-refs.ps1
 
-# 2. 编译、生成标准 ZIP（输出到 dist/）并自动执行包结构与图片分辨率审查
-.\scripts\build-mod.ps1 -ModId RoomSettingMemoryMod
+# 3. 编译、生成标准 ZIP（输出到 dist/）并自动执行包结构与默认配置摘要审查
+.\scripts\build-mod.ps1 -ModId PveSelectEnhanceMod
 
-# 3. 退出游戏后直接部署到游戏 mods/ 目录（自动保留玩家已有 config.json）
-.\scripts\build-mod.ps1 -ModId RoomSettingMemoryMod -Deploy
+# 4. 退出游戏后直接部署到游戏 mods/ 目录（自动保留玩家已有 config.json 并同步 data/、sounds/）
+.\scripts\build-mod.ps1 -ModId PveSelectEnhanceMod -Deploy
 
-# 4. 如引入高分辨率图片，可按需下采样为轻量图标（默认输出新文件，不覆盖原图）
+# 5. 发版 / 投稿 Forge 前一键体检（版本一致性 + 构建 + apcsm check/verify + 纯逻辑回归 + 可选封面与日志抽查）
+.\scripts\preflight.ps1 -ModId PveSelectEnhanceMod -CoverPath path\to\cover.png -CheckLogs
+
+# 6. 如引入高分辨率图片，可按需下采样为轻量图标（默认输出新文件，不覆盖原图）
 .\scripts\downsample-image.ps1 -InputPath path\to\icon.png -MaxDimension 512
-
-# 5. 如已安装 apcsm，可执行官方静态与配置一致性预检
-apcsm check mods\RoomSettingMemoryMod
 ```

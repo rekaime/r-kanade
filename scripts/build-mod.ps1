@@ -120,6 +120,13 @@ if ($Deploy) {
     if (Test-Path $pdbPath) { Copy-Item $pdbPath $destModDir -Force }
     if (Test-Path $sidecarSrc) { Copy-Item $sidecarSrc $destModDir -Force }
 
+    foreach ($assetDirName in @("data", "sounds")) {
+        $assetSrc = Join-Path $modDir $assetDirName
+        if (Test-Path $assetSrc) {
+            Copy-Item $assetSrc (Join-Path $destModDir $assetDirName) -Recurse -Force
+        }
+    }
+
     # 与 AstralParty.Toys 导入语义一致：已有玩家 config.json 时保留不覆盖
     $destConfig = Join-Path $destModDir "config.json"
     if ((Test-Path $defaultConfig) -and -not (Test-Path $destConfig)) {

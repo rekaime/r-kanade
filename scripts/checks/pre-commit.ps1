@@ -127,7 +127,10 @@ $riskRules = @(
     @{ Name = "敏感资产/房间管理 RPC 关键字"; Pattern = "(?i)\b(Request|Send)[A-Za-z0-9_]*(Buy|Shop|Purchase|Gacha|DrawCard|Consume|Pay|KickPlayer|DismissRoom)[A-Za-z0-9_]*C2S\b" },
     @{ Name = "阻塞或裸线程调用"; Pattern = "\b(Thread\.Sleep|new\s+Thread\s*\()" },
     @{ Name = "无条件死循环"; Pattern = "\bwhile\s*\(\s*true\s*\)" },
-    @{ Name = "覆写 OnUpdate 轮询"; Pattern = "\boverride\s+(?:protected|public)\s+void\s+OnUpdate\s*\(|\b(?:protected|public)\s+override\s+void\s+OnUpdate\s*\(" }
+    @{ Name = "覆写 OnUpdate 轮询"; Pattern = "\boverride\s+(?:protected|public)\s+void\s+OnUpdate\s*\(|\b(?:protected|public)\s+override\s+void\s+OnUpdate\s*\(" },
+    @{ Name = "直造基础 GLoader（加载游戏贴图请用 UI.TextureLoader / UIObjectFactory）"; Pattern = "\bnew\s+GLoader\s*\(" },
+    @{ Name = "覆写 OnSceneLoaded（追踪战斗态优先订阅 SceneManager.currentType.AddListener）"; Pattern = "\b(?:protected|public)\s+override\s+void\s+OnSceneLoaded\s*\(" },
+    @{ Name = "覆写 OnConfigChanged（确认关闭 enabled 时会即时清理活动状态）"; Pattern = "\b(?:protected|public)\s+override\s+void\s+OnConfigChanged\s*\(" }
 )
 
 foreach ($rel in $stagedFiles) {
@@ -202,7 +205,7 @@ foreach ($modId in $touchedMods) {
         }
     }
 
-    # 3a. sidecar 一致性
+    # 3a. 四处版本号一致性（AssemblyInfo.cs <-> sidecar <-> .csproj <-> ModEntry.Version）
     if (Test-Path -LiteralPath $sidecarPath) {
         try {
             $sidecar = Get-Content -LiteralPath $sidecarPath -Raw -Encoding UTF8 | ConvertFrom-Json
@@ -222,14 +225,38 @@ foreach ($modId in $touchedMods) {
         $errors.Add("[mods/$modId] 缺少 sidecar 清单文件 $modId.json，请运行 apcsm sync mods\$modId。")
     }
 
-    # 3b. 权限位与源码行为一致性（重点拦截 Network 误标/漏标）
+    $modCsprojPath = Join-Path $modDir ("{0}.csproj" -f $modId)
+    if ((Test-Path -LiteralPath $modCsprojPath) -and -not [string]::IsNullOrEmpty($asmVersion)) {
+        try {
+            [xml]$modProjXml = Get-Content -LiteralPath $modCsprojPath -Raw -Encoding UTF8
+            $verNode = $modProjXml.SelectSingleNode("//PropertyGroup/Version")
+            if ($null -ne $verNode) {
+                $csprojVer = $verNode.InnerText.Trim()
+                if (-not [string]::IsNullOrEmpty($csprojVer) -and $csprojVer -ne $asmVersion) {
+                    $errors.Add("[mods/$modId] $modId.csproj <Version>($csprojVer) 与 AssemblyInfo.cs($asmVersion) 不一致。")
+                }
+            }
+        } catch {}
+    }
+
+    $modEntryPath = Join-Path $modDir "ModEntry.cs"
+    if ((Test-Path -LiteralPath $modEntryPath) -and -not [string]::IsNullOrEmpty($asmVersion)) {
+        $entryNoComments = Strip-CSharpComments -Code (Get-Content -LiteralPath $modEntryPath -Raw -Encoding UTF8)
+        $entryVerMatch = [regex]::Match($entryNoComments, 'override\s+string\s+Version\s*=>\s*"([^"]+)"')
+        if ($entryVerMatch.Success -and $entryVerMatch.Groups[1].Value -ne $asmVersion) {
+            $errors.Add("[mods/$modId] ModEntry.cs Version($($entryVerMatch.Groups[1].Value)) 与 AssemblyInfo.cs($asmVersion) 不一致。")
+        }
+    }
+
+    # 3b. 权限位与源码行为一致性（拦截 Network 误标/漏标 与 上行 C2S RPC 漏标 GameActions）
     $csFiles = @(Get-ChildItem -LiteralPath $modDir -Filter "*.cs" -File | Where-Object { $_.Name -ne "AssemblyInfo.cs" })
     $allCode = ($csFiles | ForEach-Object { Strip-CSharpComments -Code (Get-Content -LiteralPath $_.FullName -Raw -Encoding UTF8) }) -join "`n"
 
     $declaresNetwork = ($asmPermMask -band 512) -ne 0
     $declaresGameActions = ($asmPermMask -band 2) -ne 0
     $hasExternalNet = $allCode -match $externalNetPattern
-    $hasOutgoingRpc = $allCode -match $outgoingRpcPattern
+    $outgoingRpcMatches = @([regex]::Matches($allCode, $outgoingRpcPattern) | ForEach-Object { $_.Value } | Sort-Object -Unique)
+    $hasOutgoingRpc = $outgoingRpcMatches.Count -gt 0
 
     if ($hasExternalNet -and -not $declaresNetwork) {
         $errors.Add("[mods/$modId] 源码存在外部网络调用，但未在 AssemblyInfo.cs 声明 ModPermission.Network（同时需在 README 中披露目标域名与开关）。")
@@ -238,7 +265,7 @@ foreach ($modId in $touchedMods) {
         $errors.Add("[mods/$modId] AssemblyInfo.cs 声明了 ModPermission.Network，但源码中未发现任何外部网络调用（游戏原生 RPC 请改用 ModPermission.GameActions）。")
     }
     if ($hasOutgoingRpc -and -not $declaresGameActions) {
-        $warnings.Add("[mods/$modId] 源码中检测到游戏上行 RPC 调用，建议核对是否应声明 ModPermission.GameActions。")
+        $errors.Add("[mods/$modId] 源码调用了游戏上行 RPC（$($outgoingRpcMatches -join ', ')），但未在 AssemblyInfo.cs 声明 ModPermission.GameActions。")
     }
 
     $sensitive = @($permFlags | Where-Object { @("Network", "FileSystem", "SpeedHack", "InterceptOutgoingRpc") -contains $_ })
