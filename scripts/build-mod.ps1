@@ -65,12 +65,27 @@ if (Test-Path $modReadme) { Copy-Item $modReadme $stageModDir -Force }
 $rootLicense = Join-Path $repoRoot "LICENSE"
 if (Test-Path $rootLicense) { Copy-Item $rootLicense $stageModDir -Force }
 
+foreach ($assetDirName in @("data", "sounds")) {
+    $assetSrc = Join-Path $modDir $assetDirName
+    if (Test-Path $assetSrc) {
+        Copy-Item $assetSrc (Join-Path $stageModDir $assetDirName) -Recurse -Force
+    }
+}
+
 $zipDir = Join-Path $repoRoot "dist"
 New-Item -ItemType Directory -Force -Path $zipDir | Out-Null
 $zipPath = Join-Path $zipDir "$ModId-$version.zip"
 if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
 Compress-Archive -Path $stageModDir -DestinationPath $zipPath -CompressionLevel Optimal
 Write-Host "[OK] 已生成标准分发包：$zipPath"
+
+$pkgCheckScript = Join-Path $PSScriptRoot "checks\check-package.ps1"
+if (Test-Path $pkgCheckScript) {
+    & $pkgCheckScript -ModId $ModId -ZipPath $zipPath -StageDir $stageModDir
+    if ($LASTEXITCODE -ne 0) {
+        throw "分发包审查未通过：$zipPath"
+    }
+}
 
 if ($Deploy) {
     if ([string]::IsNullOrWhiteSpace($GameDir)) { $GameDir = $env:ASTRAL_PARTY_GAME_DIR }
