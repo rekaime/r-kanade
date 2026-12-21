@@ -1,7 +1,7 @@
 ﻿<#
 .SYNOPSIS
     模组发版/投稿前一键轻体检脚本：
-    版本一致性 -> Release 构建与包审查 -> apcsm check/verify -> 关键纯逻辑回归 -> 可选封面图检查与游戏日志抽查 -> 输出 SHA-256 交付清单。
+    版本一致性 -> 与上一版本（git HEAD）配置/权限/SDK 兼容速览 -> Release 构建与包审查 -> apcsm check/verify -> 关键纯逻辑回归 -> 可选封面图检查与游戏日志抽查 -> 输出 SHA-256 交付清单。
 .EXAMPLE
     .\scripts\preflight.ps1 -ModId PveSelectEnhanceMod
     .\scripts\preflight.ps1 -ModId PveSelectEnhanceMod -CoverPath path\to\cover.png -CheckLogs
@@ -44,10 +44,36 @@ function Read-SharedText {
     }
 }
 
+function Read-GitHeadText {
+    param([string]$GitExe, [string]$RepoPath, [string]$RelPath)
+    if ([string]::IsNullOrWhiteSpace($GitExe)) { return $null }
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        $lines = & $GitExe -C $RepoPath show ("HEAD:{0}" -f $RelPath) 2>$null
+        if ($LASTEXITCODE -ne 0) { return $null }
+        return ($lines -join "`n")
+    } catch {
+        return $null
+    } finally {
+        $ErrorActionPreference = $prevEap
+    }
+}
+
+function Get-JsonValueKind {
+    param($Value)
+    if ($null -eq $Value) { return "null" }
+    if ($Value -is [bool]) { return "bool" }
+    if ($Value -is [string]) { return "string" }
+    if ($Value -is [int] -or $Value -is [long] -or $Value -is [double] -or $Value -is [decimal] -or $Value -is [single]) { return "number" }
+    if ($Value -is [System.Collections.IList] -or $Value -is [array]) { return "array" }
+    return "object"
+}
+
 Write-Host ("================ Preflight 发版体检：{0} ================" -f $ModId) -ForegroundColor Cyan
 
 # 1. 元数据与四处版本号一致性检查
-Write-Host "[1/6] 检查元数据与版本号一致性..." -ForegroundColor Cyan
+Write-Host "[1/7] 检查元数据与版本号一致性..." -ForegroundColor Cyan
 $asmPath = Join-Path $modDir "AssemblyInfo.cs"
 $sidecarPath = Join-Path $modDir ("{0}.json" -f $ModId)
 $csprojPath = Join-Path $modDir ("{0}.csproj" -f $ModId)
@@ -91,16 +117,114 @@ if (Test-Path -LiteralPath $rootReadme) {
 }
 Write-Host ("  [OK] 版本一致：{0} v{1}（permissions={2}, sdk={3}）" -f $sidecar.name, $asmVer, $sidecar.permissions, $sidecar.sdkVersion) -ForegroundColor Green
 
-# 2. Release 构建 + 打包 + check-package（含默认配置摘要与图片规格）
-Write-Host "[2/6] 执行 Release 构建与包审查..." -ForegroundColor Cyan
+# 2. 与上一版本（git HEAD）的配置、权限及 SDK 兼容性速览
+Write-Host "[2/7] 检查与上一版本（git HEAD）兼容性..." -ForegroundColor Cyan
+$gitCmd = (Get-Command git -ErrorAction SilentlyContinue).Source
+if (-not $gitCmd -and (Test-Path -LiteralPath "C:\Program Files\Git\cmd\git.exe")) {
+    $gitCmd = "C:\Program Files\Git\cmd\git.exe"
+}
+$headSidecarRaw = Read-GitHeadText -GitExe $gitCmd -RepoPath $repoRoot -RelPath ("mods/{0}/{0}.json" -f $ModId)
+$headConfigRaw = Read-GitHeadText -GitExe $gitCmd -RepoPath $repoRoot -RelPath ("mods/{0}/config.json" -f $ModId)
+if ([string]::IsNullOrWhiteSpace($headSidecarRaw) -and [string]::IsNullOrWhiteSpace($headConfigRaw)) {
+    Write-Host "  [SKIP] git HEAD 无该模组历史记录（首次发版或无 Git），跳过兼容性对比。" -ForegroundColor DarkGray
+} else {
+    $compatNotes = New-Object System.Collections.Generic.List[string]
+    $baseVerLabel = "HEAD"
+
+    if (-not [string]::IsNullOrWhiteSpace($headSidecarRaw)) {
+        try {
+            $oldSidecar = $headSidecarRaw | ConvertFrom-Json
+            if (-not [string]::IsNullOrWhiteSpace($oldSidecar.version)) { $baseVerLabel = "v" + $oldSidecar.version }
+            if ($oldSidecar.id -ne $sidecar.id) {
+                throw ("检测到 ModId 变更（{0} -> {1}），会导致老用户重复安装并丢失配置！" -f $oldSidecar.id, $sidecar.id)
+            }
+            if ([int]$oldSidecar.permissions -ne [int]$sidecar.permissions) {
+                $msg = "权限掩码变化：{0} -> {1}（请确认 Forge 说明与源码一致）" -f $oldSidecar.permissions, $sidecar.permissions
+                $warnings.Add($msg)
+                $compatNotes.Add($msg)
+            }
+            if ($oldSidecar.sdkVersion -ne $sidecar.sdkVersion) {
+                $msg = "SDK 版本要求变化：{0} -> {1}（老加载器用户可能需要升级 SDK）" -f $oldSidecar.sdkVersion, $sidecar.sdkVersion
+                $warnings.Add($msg)
+                $compatNotes.Add($msg)
+            }
+        } catch {
+            if ($_.Exception.Message -match "ModId 变更") { throw }
+            $warnings.Add("解析 git HEAD 旧版 sidecar 失败：$($_.Exception.Message)")
+        }
+    }
+
+    $curConfigPath = Join-Path $modDir "config.json"
+    if (-not [string]::IsNullOrWhiteSpace($headConfigRaw) -and (Test-Path -LiteralPath $curConfigPath)) {
+        try {
+            $oldCfg = $headConfigRaw | ConvertFrom-Json
+            $newCfg = Get-Content -LiteralPath $curConfigPath -Raw -Encoding UTF8 | ConvertFrom-Json
+            $oldProps = @{}
+            foreach ($p in $oldCfg.PSObject.Properties) {
+                if ($p.Name -ne "_comments") { $oldProps[$p.Name] = $p.Value }
+            }
+            $newProps = @{}
+            foreach ($p in $newCfg.PSObject.Properties) {
+                if ($p.Name -ne "_comments") { $newProps[$p.Name] = $p.Value }
+            }
+
+            $removedKeys = @($oldProps.Keys | Where-Object { -not $newProps.ContainsKey($_) } | Sort-Object)
+            $addedKeys = @($newProps.Keys | Where-Object { -not $oldProps.ContainsKey($_) } | Sort-Object)
+            $typeChanged = New-Object System.Collections.Generic.List[string]
+            foreach ($k in ($oldProps.Keys | Sort-Object)) {
+                if ($newProps.ContainsKey($k)) {
+                    $oldKind = Get-JsonValueKind $oldProps[$k]
+                    $newKind = Get-JsonValueKind $newProps[$k]
+                    if ($oldKind -ne $newKind) {
+                        $typeChanged.Add("$k($oldKind -> $newKind)")
+                    }
+                }
+            }
+
+            if ($removedKeys.Count -gt 0) {
+                $msg = "config.json 移除旧配置键（$($removedKeys -join ', ')），请确认不会影响老用户配置迁移。"
+                $warnings.Add($msg)
+                $compatNotes.Add($msg)
+            }
+            if ($typeChanged.Count -gt 0) {
+                $msg = "config.json 配置键类型变更（$($typeChanged -join ', ')），可能导致老配置反序列化异常。"
+                $warnings.Add($msg)
+                $compatNotes.Add($msg)
+            }
+            if ($addedKeys.Count -gt 0) {
+                Write-Host ("  [INFO] config.json 新增配置键：{0}" -f ($addedKeys -join ", ")) -ForegroundColor Cyan
+                $modCsCode = (Get-ChildItem -LiteralPath $modDir -Filter "*.cs" -File | ForEach-Object { Strip-CSharpComments (Get-Content -LiteralPath $_.FullName -Raw -Encoding UTF8) }) -join "`n"
+                if ($modCsCode -notmatch "\bSaveIfDirty\s*\(") {
+                    $msg = "本次新增了 config.json 配置键，但源码未检测到 SaveIfDirty()，老用户升级后新键不会自动落盘。"
+                    $warnings.Add($msg)
+                    $compatNotes.Add($msg)
+                }
+            }
+        } catch {
+            $warnings.Add("对比 git HEAD 旧版 config.json 失败：$($_.Exception.Message)")
+        }
+    }
+
+    if ($compatNotes.Count -eq 0) {
+        Write-Host ("  [OK] 相对上一版（{0}）无破坏性兼容变更（ModId、权限、SDK 及既有配置键类型均保持兼容）。" -f $baseVerLabel) -ForegroundColor Green
+    } else {
+        foreach ($note in $compatNotes) {
+            Write-Host ("  [WARN] {0}" -f $note) -ForegroundColor Yellow
+        }
+        Write-Host ("  [WARN] 相对上一版（{0}）存在 {1} 项兼容性变更，请核对上方提醒。" -f $baseVerLabel, $compatNotes.Count) -ForegroundColor Yellow
+    }
+}
+
+# 3. Release 构建 + 打包 + check-package（含默认配置摘要与图片规格）
+Write-Host "[3/7] 执行 Release 构建与包审查..." -ForegroundColor Cyan
 & (Join-Path $PSScriptRoot "build-mod.ps1") -ModId $ModId
 if ($LASTEXITCODE -ne 0) { throw "build-mod.ps1 失败" }
 
 $zipPath = Join-Path $repoRoot ("dist\{0}-{1}.zip" -f $ModId, $asmVer)
 if (-not (Test-Path -LiteralPath $zipPath)) { throw "未找到生成的安装包：$zipPath" }
 
-# 3. apcsm check + apcsm verify
-Write-Host "[3/6] 执行 apcsm check 与 apcsm verify..." -ForegroundColor Cyan
+# 4. apcsm check + apcsm verify
+Write-Host "[4/7] 执行 apcsm check 与 apcsm verify..." -ForegroundColor Cyan
 $hasApcsm = $null -ne (Get-Command apcsm -ErrorAction SilentlyContinue)
 if ($hasApcsm) {
     $checkJsonRaw = (& apcsm check $modDir --json) -join "`n"
@@ -122,16 +246,16 @@ if ($hasApcsm) {
     $warnings.Add("未检测到 apcsm CLI，跳过 apcsm check / verify。")
 }
 
-# 4. 关键纯逻辑回归
-Write-Host "[4/6] 执行关键纯逻辑回归..." -ForegroundColor Cyan
+# 5. 关键纯逻辑回归
+Write-Host "[5/7] 执行关键纯逻辑回归..." -ForegroundColor Cyan
 $logicScript = Join-Path $PSScriptRoot "test-logic.ps1"
 if (Test-Path -LiteralPath $logicScript) {
     & $logicScript -Mods $ModId -SkipBuild
     if ($LASTEXITCODE -ne 0) { throw "关键纯逻辑回归失败" }
 }
 
-# 5. 封面图核检（可选）
-Write-Host "[5/6] 封面图规格检查..." -ForegroundColor Cyan
+# 6. 封面图核检（可选）
+Write-Host "[6/7] 封面图规格检查..." -ForegroundColor Cyan
 if (-not [string]::IsNullOrWhiteSpace($CoverPath)) {
     if (-not (Test-Path -LiteralPath $CoverPath)) {
         throw "找不到指定的封面图：$CoverPath"
@@ -152,8 +276,8 @@ if (-not [string]::IsNullOrWhiteSpace($CoverPath)) {
     Write-Host "  [SKIP] 未传入 -CoverPath，跳过封面图检查。" -ForegroundColor DarkGray
 }
 
-# 6. 游戏日志抽查（可选）
-Write-Host "[6/6] 最近一次游戏日志抽查..." -ForegroundColor Cyan
+# 7. 游戏日志抽查（可选）
+Write-Host "[7/7] 最近一次游戏日志抽查..." -ForegroundColor Cyan
 if ($CheckLogs) {
     if ([string]::IsNullOrWhiteSpace($GameDir)) { $GameDir = $env:ASTRAL_PARTY_GAME_DIR }
     if ([string]::IsNullOrWhiteSpace($GameDir)) {

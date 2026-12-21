@@ -272,6 +272,13 @@ foreach ($modId in $touchedMods) {
     if ($sensitive.Count -gt 0) {
         $warnings.Add("[mods/$modId] 声明了高敏权限（$($sensitive -join ', ')），请确保符合 Forge 规范并在说明中透明披露。")
     }
+
+    # 3c. 配置默认值同步检查（存在 [ModConfigDefaults] 却未调用 SaveIfDirty 时提醒，补齐即消，零常驻噪声）
+    $hasConfigDefaults = $allCode -match "\[\s*ModConfigDefaults\s*\]"
+    $hasSaveIfDirty = $allCode -match "\bSaveIfDirty\s*\("
+    if ($hasConfigDefaults -and -not $hasSaveIfDirty) {
+        $warnings.Add("[mods/$modId] 声明了 [ModConfigDefaults]，但源码未调用 Config.SaveIfDirty()，老版本升级时新增配置项不会自动写回 config.json。")
+    }
 }
 
 # 4. Test 膨胀提醒（仅提示，不阻断）

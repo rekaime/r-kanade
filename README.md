@@ -6,7 +6,9 @@
 
 ```text
 astral-party-toys/
-├── AGENTS.md                    # 开发、风险 Review、Test 关键链路约束与打包规范
+├── AGENTS.md                    # 开发、非侵入设计原则、Test 关键链路约束与打包规范
+├── docs/
+│   └── CR-CHECKLIST.md          # 按需读取：动工前 4 行设计契约、6 维对抗式 CR 清单与引擎坑索引
 ├── Directory.Build.props        # 共享编译配置（自动发现 CesiumLoader.SDK 与游戏程序集）
 ├── AstralPartyMods.sln          # 多模组解决方案
 ├── local.props.example          # 可选：自定义本机路径模板（复制为 local.props 使用）
@@ -14,10 +16,11 @@ astral-party-toys/
 ├── scripts/
 │   ├── setup-hooks.ps1          # 一键启用 .githooks/ 提交与推送审查
 │   ├── sync-refs.ps1            # 将本机 SDK 与游戏程序集只读同步到 refs/
+│   ├── inspect-runtime.ps1      # 开发者辅助：用 Mono.Cecil 速查游戏 Runtime IL 与调用点
 │   ├── new-mod.ps1              # 一键生成新模组标准骨架并注册到 .sln
 │   ├── build-mod.ps1            # 编译、按规范打包 dist/<ModId>-<ver>.zip、自动包审查、可选部署
 │   ├── test-logic.ps1           # 零框架关键纯逻辑回归（边界条件与序列化容错）
-│   ├── preflight.ps1            # 发版/投稿前一键体检（版本、构建、审查、回归、封面与日志）
+│   ├── preflight.ps1            # 发版/投稿前一键体检（版本、兼容速览、构建、审查、回归、封面与日志）
 │   ├── downsample-image.ps1     # 可选：高分辨率图片一键下采样/裁剪为轻量图标
 │   └── checks/                  # pre-commit / pre-push / 包与图片分辨率审查脚本
 └── mods/
