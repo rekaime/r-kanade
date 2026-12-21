@@ -1,0 +1,44 @@
+{
+  "enabled": true,
+  "speedPxPerSec": 55,
+  "clockwise": true,
+  "scale": 1,
+  "wobbleStrength": 1,
+  "stridePeriodSec": 0.48,
+  "cornerRadiusPx": 60,
+  "opacity": 1,
+  "_comments": {
+    "enabled": {
+      "zh-Hans": "启用模组：关掉立刻消失拱蛋",
+      "en": "Enable mod"
+    },
+    "speedPxPerSec": {
+      "zh-Hans": "蠕动速度：爬多快（5 ~ 600）",
+      "en": "Crawl speed in 1080p-equivalent px/s (5..600)"
+    },
+    "clockwise": {
+      "zh-Hans": "蠕动方向：顺时针绕圈，关掉改逆时针",
+      "en": "Move clockwise around viewport edges (false for counter-clockwise)"
+    },
+    "scale": {
+      "zh-Hans": "粉毛大小：多大只（0.25 ~ 3.0）",
+      "en": "Character display scale multiplier (0.25..3.0)"
+    },
+    "wobbleStrength": {
+      "zh-Hans": "蠕动弹性：Q 弹幅度，0 变平移（0 ~ 2.0）",
+      "en": "Bouncy inchworm squash-stretch intensity (0..2.0, 0 for steady glide)"
+    },
+    "stridePeriodSec": {
+      "zh-Hans": "抖动频率：一拱一拱的速度，越小越急（0.2 ~ 2.0）",
+      "en": "Duration of one bounce cycle in seconds (0.2..2.0)"
+    },
+    "cornerRadiusPx": {
+      "zh-Hans": "拐弯弧度：爬到咔咔角角的地方要转多大角度拐上去（0 ~ 300）",
+      "en": "Corner turning radius in 1080p px (0..300, auto-clamped for gapless corners)"
+    },
+    "opacity": {
+      "zh-Hans": "不透明度：不那么透明的度（0.05 ~ 1.0）",
+      "en": "Overall opacity (0.05..1.0)"
+    }
+  }
+}

@@ -23,7 +23,8 @@ astral-party-toys/
 └── mods/
     ├── RoomSettingMemoryMod/      # 记到起房间配置（按模式记住上次开局设置）
     ├── ReconnectReturnTeamMod/    # 不要把我一个人留在这绝望的地方口牙（闪退重连打完自动回队/回房）
-    └── PveSelectEnhanceMod/       # PVE 对局选择增强（PVE 选怪弹窗按怪物种类原地折叠等）
+    ├── PveSelectEnhanceMod/       # PVE 对局选择增强（PVE 选怪弹窗按怪物种类原地折叠等）
+    └── FemmeSouleMoveMod/         # 这是何物（梵熏儿沿视口边缘圆角无缝巡游，鼠标穿透）
 ```
 
 ## 开发环境准备（Windows 标准目录规范）

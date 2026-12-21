@@ -10,6 +10,8 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "ReconnectReturnTeamMod", "m
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "PveSelectEnhanceMod", "mods\PveSelectEnhanceMod\PveSelectEnhanceMod.csproj", "{D94F7B28-6C31-4E85-9F21-5B7D82E4C303}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "FemmeSouleMoveMod", "mods\FemmeSouleMoveMod\FemmeSouleMoveMod.csproj", "{AF3D3B4E-87C5-4A04-B36B-D7F9891FA5B8}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -28,6 +30,10 @@ Global
 		{D94F7B28-6C31-4E85-9F21-5B7D82E4C303}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{D94F7B28-6C31-4E85-9F21-5B7D82E4C303}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{D94F7B28-6C31-4E85-9F21-5B7D82E4C303}.Release|Any CPU.Build.0 = Release|Any CPU
+		{AF3D3B4E-87C5-4A04-B36B-D7F9891FA5B8}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{AF3D3B4E-87C5-4A04-B36B-D7F9891FA5B8}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{AF3D3B4E-87C5-4A04-B36B-D7F9891FA5B8}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{AF3D3B4E-87C5-4A04-B36B-D7F9891FA5B8}.Release|Any CPU.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
@@ -36,5 +42,6 @@ Global
 		{B48E2C61-7A15-4D83-9A42-6D0F47E8B101} = {9D6B5F27-5E5E-4C16-9D38-2C4B0C20A001}
 		{C83A4E19-5B27-4F92-8D14-3A6E91C2B202} = {9D6B5F27-5E5E-4C16-9D38-2C4B0C20A001}
 		{D94F7B28-6C31-4E85-9F21-5B7D82E4C303} = {9D6B5F27-5E5E-4C16-9D38-2C4B0C20A001}
+		{AF3D3B4E-87C5-4A04-B36B-D7F9891FA5B8} = {9D6B5F27-5E5E-4C16-9D38-2C4B0C20A001}
 	EndGlobalSection
 EndGlobal

@@ -16,7 +16,7 @@ $ErrorActionPreference = "Stop"
 $OutputEncoding = [System.Text.Encoding]::UTF8
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
-$supportedMods = @("PveSelectEnhanceMod", "RoomSettingMemoryMod", "ReconnectReturnTeamMod")
+$supportedMods = @("PveSelectEnhanceMod", "RoomSettingMemoryMod", "ReconnectReturnTeamMod", "FemmeSouleMoveMod")
 
 $targets = if ($Mods.Count -gt 0) {
     @($Mods | Where-Object { $supportedMods -contains $_ })
@@ -238,6 +238,129 @@ try {
             $clearMethod.Invoke($null, [object[]]@([string]$snapFile, $null))
             $clearMethod.Invoke($null, [object[]]@([string]$snapFile, $null))
             Assert-True (-not (Test-Path -LiteralPath $snapFile)) "SessionSnapshot.Clear 清理与重复调用安全"
+        }
+        elseif ($modId -eq "FemmeSouleMoveMod") {
+            $orbitType = $asm.GetType("FemmeSouleMoveMod.ViewportEdgeOrbit")
+            $specType = $asm.GetType("FemmeSouleMoveMod.ViewportEdgeOrbit+OrbitSpec")
+            $computeMetrics = $orbitType.GetMethod("ComputeMetrics")
+            $computeBottomCenter = $orbitType.GetMethod("ComputeBottomCenterProgress")
+            $advanceProgress = $orbitType.GetMethod("AdvanceProgress")
+            $evaluate = $orbitType.GetMethod("Evaluate")
+            $computeEndpoints = $orbitType.GetMethod("ComputeEffectiveBaseEndpoints")
+            $sampleWobble = $orbitType.GetMethod("SampleWobble")
+
+            function New-OrbitSpec($vw, $vh, $sw, $sh, $r, $baseRatio, $skirtRatio, $wobbleStrength = 1.0) {
+                return [Activator]::CreateInstance($specType, @([single]$vw, [single]$vh, [single]$sw, [single]$sh, [single]$r, [single]$baseRatio, [single]$skirtRatio, [single]$wobbleStrength))
+            }
+
+            # 1) 全步态相位（0 / π/2 / π / 3π/2 / 最大强度）下四角零空缺，且直边+圆角底边两端绝不浮入视口内部
+            $spec1 = New-OrbitSpec 1920 1080 160 140 60 0.879 0.0 1.0
+            $m1 = $computeMetrics.Invoke($null, @($spec1))
+            $cornerGapOk = $true
+            $cornerFailDetail = ""
+            $cornerCoords = @{
+                1 = @(1920.0, 1080.0) # 右上
+                3 = @(1920.0, 0.0)    # 右下
+                5 = @(0.0, 0.0)       # 左下
+                7 = @(0.0, 1080.0)    # 左上
+            }
+            $testPhases = @(0.0, ([Math]::PI * 0.5), [Math]::PI, ([Math]::PI * 1.5))
+            foreach ($phase in $testPhases) {
+                if (-not $cornerGapOk) { break }
+                for ($i = 0; $i -lt 1000; $i++) {
+                    $u = [single]($i / 1000.0)
+                    $pose = $evaluate.Invoke($null, @($spec1, $u, [single]$phase, $true))
+                    $seg = [int]$pose.SegmentIndex
+                    if ($cornerCoords.ContainsKey($seg)) {
+                        $cx = $cornerCoords[$seg][0]; $cy = $cornerCoords[$seg][1]
+                        # 视口角点 C 相对贴图底边沿头顶法向的有向高度：(C - P) · n 必须 >= EdgeEmbedPx (1.5) - eps
+                        $embedDepth = ($cx - $pose.X) * $pose.NormalX + ($cy - $pose.Y) * $pose.NormalY
+                        if ($embedDepth -lt 1.4) {
+                            $cornerGapOk = $false
+                            $cornerFailDetail = "phase=$phase seg=$seg u=$u embedDepth=$embedDepth"
+                            break
+                        }
+                    }
+                    # 无论直边还是圆角，贴图有效底边两端点都必须落在视口边界外侧（<= 0 或 >= W/H），绝不浮入视口内产生空缺
+                    $epArgs = [object[]]@($pose, [single]$m1.EffectiveBaseHalfWidth, [single]0, [single]0, [single]0, [single]0)
+                    [void]$computeEndpoints.Invoke($null, $epArgs)
+                    $lx = [double]$epArgs[2]; $ly = [double]$epArgs[3]
+                    $rx = [double]$epArgs[4]; $ry = [double]$epArgs[5]
+                    $leftOut = ($lx -le 0.01) -or ($lx -ge 1919.99) -or ($ly -le 0.01) -or ($ly -ge 1079.99)
+                    $rightOut = ($rx -le 0.01) -or ($rx -ge 1919.99) -or ($ry -le 0.01) -or ($ry -ge 1079.99)
+                    if (-not ($leftOut -and $rightOut)) {
+                        $cornerGapOk = $false
+                        $cornerFailDetail = "phase=$phase seg=$seg u=$u L=($lx,$ly) R=($rx,$ry)"
+                        break
+                    }
+                }
+            }
+            Assert-True $cornerGapOk "ViewportEdgeOrbit 四相位×1000点全采样：直边与四角严格零空缺、底边两端绝不浮空" $cornerFailDetail
+
+            # 2) 果冻步态采样：整周期平均速度严格 = 1.0，宽高反向弹性，强度=0 时退化为恒等值
+            $wZero = $sampleWobble.Invoke($null, @([single]1.2, [single]0.0, $true))
+            $wPeak = $sampleWobble.Invoke($null, @([single]([Math]::PI * 0.5), [single]1.0, $true))
+            $wSquish = $sampleWobble.Invoke($null, @([single]([Math]::PI * 1.5), [single]1.0, $true))
+            $speedSum = 0.0
+            for ($k = 0; $k -lt 360; $k++) {
+                $ph = [single](2.0 * [Math]::PI * $k / 360.0)
+                $ws = $sampleWobble.Invoke($null, @($ph, [single]1.0, $true))
+                $speedSum += [double]$ws.SpeedMultiplier
+            }
+            $avgSpeedMul = $speedSum / 360.0
+            $wobbleOk = ($wZero.ScaleX -eq 1.0) -and ($wZero.ScaleY -eq 1.0) -and ($wZero.SwayDeg -eq 0.0) -and ($wZero.SpeedMultiplier -eq 1.0) -and ($wPeak.ScaleY -gt 1.08) -and ($wPeak.ScaleX -lt 0.96) -and ($wSquish.ScaleY -lt 0.92) -and ($wSquish.ScaleX -gt 1.04) -and ([Math]::Abs($avgSpeedMul - 1.0) -lt 0.005)
+            Assert-True $wobbleOk ("ViewportEdgeOrbit 果冻挤压拉伸与速度脉冲验证（avgSpeedMul={0:F4}）" -f $avgSpeedMul)
+
+            # 3) 超大圆角半径与极窄视口按最窄挤压底宽安全钳位，无 NaN/Infinity
+            $specExtreme = New-OrbitSpec 220 120 160 140 999 0.879 0.0 2.0
+            $mExt = $computeMetrics.Invoke($null, @($specExtreme))
+            $clampOk = ($mExt.EffectiveCornerRadius -le ($mExt.MinBaseHalfWidth - 1.49)) -and ($mExt.EffectiveCornerRadius -le 30.01)
+            for ($i = 0; $i -lt 200; $i++) {
+                $p = $evaluate.Invoke($null, @($specExtreme, [single]($i / 200.0), [single]($i * 0.1), $true))
+                if ([single]::IsNaN($p.X) -or [single]::IsNaN($p.Y) -or [single]::IsNaN($p.RotationDeg) -or [single]::IsNaN($p.ScaleX) -or [single]::IsNaN($p.ScaleY)) {
+                    $clampOk = $false; break
+                }
+            }
+            Assert-True $clampOk "ViewportEdgeOrbit 超大圆角(999px)与窄视口按最窄挤压底宽安全钳位且零 NaN"
+
+            # 4) 整圈 8 段衔接连续（含晃头满载相位与首尾闭合，无直边↔圆角跳变）
+            $contOk = $true
+            $maxJump = 0.0
+            $stepCount = 1000
+            $expectedStep = $m1.TotalPerimeter / $stepCount
+            foreach ($phase in @(0.0, [Math]::PI)) {
+                $prevP = $evaluate.Invoke($null, @($spec1, [single]0.0, [single]$phase, $true))
+                for ($i = 1; $i -le $stepCount; $i++) {
+                    $u = if ($i -eq $stepCount) { [single]0.0 } else { [single]($i / [double]$stepCount) }
+                    $curP = $evaluate.Invoke($null, @($spec1, $u, [single]$phase, $true))
+                    $dist = [Math]::Sqrt([Math]::Pow($curP.X - $prevP.X, 2) + [Math]::Pow($curP.Y - $prevP.Y, 2))
+                    if ($dist -gt $maxJump) { $maxJump = $dist }
+                    if ($dist -gt ($expectedStep * 2.6)) { $contOk = $false; break }
+                    $prevP = $curP
+                }
+            }
+            Assert-True $contOk ("ViewportEdgeOrbit 整圈 8 段衔接连续与首尾闭合（含满载晃头 maxJump={0:F2}px）" -f $maxJump)
+
+            # 5) 默认出场位于底边中点，顺时针先向左(-X)，逆时针先向右(+X)
+            $specStill = New-OrbitSpec 1920 1080 160 140 60 0.879 0.0 0.0
+            $u0 = [single]$computeBottomCenter.Invoke($null, @($specStill))
+            $p0 = $evaluate.Invoke($null, @($specStill, $u0, [single]0.0, $true))
+            $uCw = [single]$advanceProgress.Invoke($null, @($u0, [single]55, [single]0.1, $true, $specStill, [single]0.0))
+            $uCcw = [single]$advanceProgress.Invoke($null, @($u0, [single]55, [single]0.1, $false, $specStill, [single]0.0))
+            $pCw = $evaluate.Invoke($null, @($specStill, $uCw, [single]0.0, $true))
+            $pCcw = $evaluate.Invoke($null, @($specStill, $uCcw, [single]0.0, $false))
+            $dirOk = ([Math]::Abs($p0.X - 960.0) -lt 0.5) -and ($p0.RotationDeg -eq 0) -and ($pCw.X -lt $p0.X) -and ($pCcw.X -gt $p0.X)
+            Assert-True $dirOk "ViewportEdgeOrbit 默认底边中点出场，顺时针向左(-X) / 逆时针向右(+X)"
+
+            # 6) ModConfigModel 浮点钳位与 NaN/Infinity 回退默认值
+            $cfgType = $asm.GetType("FemmeSouleMoveMod.ModConfigModel")
+            $flags = [System.Reflection.BindingFlags]"NonPublic,Static"
+            $clampFn = $cfgType.GetMethod("ClampFloat", $flags)
+            $sOk = ($clampFn.Invoke($null, @([single]::NaN, [single]0.05, [single]1.0, [single]1.0)) -eq 1.0) `
+                -and ($clampFn.Invoke($null, @([single]::PositiveInfinity, [single]5.0, [single]600.0, [single]55.0)) -eq 55.0) `
+                -and ($clampFn.Invoke($null, @([single]-10.0, [single]0.0, [single]300.0, [single]60.0)) -eq 0.0) `
+                -and ($clampFn.Invoke($null, @([single]999.0, [single]0.0, [single]300.0, [single]60.0)) -eq 300.0)
+            Assert-True $sOk "ModConfigModel 浮点边界钳位与 NaN/Infinity 回退默认值"
         }
     }
 } finally {
