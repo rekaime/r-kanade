@@ -118,6 +118,7 @@ namespace FemmeSouleMoveMod
             public readonly float RotationDeg;
             public readonly float ScaleX;
             public readonly float ScaleY;
+            public readonly bool FlipX;
             public readonly float NormalX;
             public readonly float NormalY;
             public readonly int SegmentIndex;
@@ -128,6 +129,7 @@ namespace FemmeSouleMoveMod
                 float rotationDeg,
                 float scaleX,
                 float scaleY,
+                bool flipX,
                 float normalX,
                 float normalY,
                 int segmentIndex)
@@ -137,6 +139,7 @@ namespace FemmeSouleMoveMod
                 RotationDeg = rotationDeg;
                 ScaleX = scaleX;
                 ScaleY = scaleY;
+                FlipX = flipX;
                 NormalX = normalX;
                 NormalY = normalY;
                 SegmentIndex = segmentIndex;
@@ -263,11 +266,13 @@ namespace FemmeSouleMoveMod
             float straightTiltInset = curBaseHalfW * Math.Abs((float)Math.Sin(swayRad));
             float straightInset = curSkirtH + EdgeEmbedPx + straightTiltInset;
 
+            bool flipX = !clockwise;
+
             // 0: 顶边 (x: r -> w-r, y = h, θ0 = 180°, n0 = (0, -1))
             if (s < tb)
             {
                 float x = r + s;
-                return MakeStraightPose(x, h + straightInset, 180f + wobble.SwayDeg, wobble, 0);
+                return MakeStraightPose(x, h + straightInset, 180f + wobble.SwayDeg, wobble, flipX, 0);
             }
             s -= tb;
 
@@ -276,7 +281,7 @@ namespace FemmeSouleMoveMod
             {
                 float t = Clamp(s / arc, 0f, 1f);
                 float theta0Rad = (float)Math.PI - t * HalfPi;
-                return EvaluateCorner(w - r, h - r, w, h, 0f, -1f, -1f, 0f, r, theta0Rad, t, curSkirtH, curBaseHalfW, wobble, 1);
+                return EvaluateCorner(w - r, h - r, w, h, 0f, -1f, -1f, 0f, r, theta0Rad, t, curSkirtH, curBaseHalfW, wobble, flipX, 1);
             }
             s -= arc;
 
@@ -284,7 +289,7 @@ namespace FemmeSouleMoveMod
             if (s < lr)
             {
                 float y = (h - r) - s;
-                return MakeStraightPose(w + straightInset, y, 90f + wobble.SwayDeg, wobble, 2);
+                return MakeStraightPose(w + straightInset, y, 90f + wobble.SwayDeg, wobble, flipX, 2);
             }
             s -= lr;
 
@@ -293,7 +298,7 @@ namespace FemmeSouleMoveMod
             {
                 float t = Clamp(s / arc, 0f, 1f);
                 float theta0Rad = HalfPi - t * HalfPi;
-                return EvaluateCorner(w - r, r, w, 0f, -1f, 0f, 0f, 1f, r, theta0Rad, t, curSkirtH, curBaseHalfW, wobble, 3);
+                return EvaluateCorner(w - r, r, w, 0f, -1f, 0f, 0f, 1f, r, theta0Rad, t, curSkirtH, curBaseHalfW, wobble, flipX, 3);
             }
             s -= arc;
 
@@ -301,7 +306,7 @@ namespace FemmeSouleMoveMod
             if (s < tb)
             {
                 float x = (w - r) - s;
-                return MakeStraightPose(x, -straightInset, wobble.SwayDeg, wobble, 4);
+                return MakeStraightPose(x, -straightInset, wobble.SwayDeg, wobble, flipX, 4);
             }
             s -= tb;
 
@@ -310,7 +315,7 @@ namespace FemmeSouleMoveMod
             {
                 float t = Clamp(s / arc, 0f, 1f);
                 float theta0Rad = -t * HalfPi;
-                return EvaluateCorner(r, r, 0f, 0f, 0f, 1f, 1f, 0f, r, theta0Rad, t, curSkirtH, curBaseHalfW, wobble, 5);
+                return EvaluateCorner(r, r, 0f, 0f, 0f, 1f, 1f, 0f, r, theta0Rad, t, curSkirtH, curBaseHalfW, wobble, flipX, 5);
             }
             s -= arc;
 
@@ -318,7 +323,7 @@ namespace FemmeSouleMoveMod
             if (s < lr)
             {
                 float y = r + s;
-                return MakeStraightPose(-straightInset, y, -90f + wobble.SwayDeg, wobble, 6);
+                return MakeStraightPose(-straightInset, y, -90f + wobble.SwayDeg, wobble, flipX, 6);
             }
             s -= lr;
 
@@ -327,10 +332,10 @@ namespace FemmeSouleMoveMod
             {
                 float t = Clamp(s / arc, 0f, 1f);
                 float theta0Rad = -HalfPi - t * HalfPi;
-                return EvaluateCorner(r, h - r, 0f, h, 1f, 0f, 0f, -1f, r, theta0Rad, t, curSkirtH, curBaseHalfW, wobble, 7);
+                return EvaluateCorner(r, h - r, 0f, h, 1f, 0f, 0f, -1f, r, theta0Rad, t, curSkirtH, curBaseHalfW, wobble, flipX, 7);
             }
 
-            return MakeStraightPose(r, h + straightInset, 180f + wobble.SwayDeg, wobble, 0);
+            return MakeStraightPose(r, h + straightInset, 180f + wobble.SwayDeg, wobble, flipX, 0);
         }
 
         /// <summary>
@@ -354,12 +359,12 @@ namespace FemmeSouleMoveMod
             rightY = pose.Y + halfW * ty;
         }
 
-        private static Pose MakeStraightPose(float x, float y, float rotDeg, WobbleSample wobble, int seg)
+        private static Pose MakeStraightPose(float x, float y, float rotDeg, WobbleSample wobble, bool flipX, int seg)
         {
             float rad = rotDeg * DegToRad;
             float nx = -(float)Math.Sin(rad);
             float ny = (float)Math.Cos(rad);
-            return new Pose(x, y, rotDeg, wobble.ScaleX, wobble.ScaleY, nx, ny, seg);
+            return new Pose(x, y, rotDeg, wobble.ScaleX, wobble.ScaleY, flipX, nx, ny, seg);
         }
 
         private static Pose EvaluateCorner(
@@ -377,6 +382,7 @@ namespace FemmeSouleMoveMod
             float curSkirtH,
             float curBaseHalfW,
             WobbleSample wobble,
+            bool flipX,
             int segmentIndex)
         {
             // 圆角中段柔和收敛晃头幅度（进出端点 t=0/1 时为 1.0，与直边无缝衔接）
@@ -420,7 +426,7 @@ namespace FemmeSouleMoveMod
 
             float finalX = arcX - inset * n0x;
             float finalY = arcY - inset * n0y;
-            return new Pose(finalX, finalY, thetaRad * RadToDeg, wobble.ScaleX, wobble.ScaleY, nx, ny, segmentIndex);
+            return new Pose(finalX, finalY, thetaRad * RadToDeg, wobble.ScaleX, wobble.ScaleY, flipX, nx, ny, segmentIndex);
         }
 
         private static float ComputeEndpointPushInset(

@@ -144,12 +144,13 @@ namespace FemmeSouleMoveMod
             float height,
             float rotationDeg,
             float scaleX,
-            float scaleY)
+            float scaleY,
+            bool flipX)
         {
             if (!IsReady)
                 return;
 
-            ApplySpriteTransformSafe(_spriteRect, x, y, width, height, rotationDeg, scaleX, scaleY);
+            ApplySpriteTransformSafe(_spriteRect, x, y, width, height, rotationDeg, scaleX, scaleY, flipX);
 
             if (!_spriteVisible)
             {
@@ -528,14 +529,16 @@ namespace FemmeSouleMoveMod
             float height,
             float rotationDeg,
             float scaleX,
-            float scaleY)
+            float scaleY,
+            bool flipX)
         {
             if (rt == null)
                 return;
 
+            float signedScaleX = flipX ? -Math.Abs(scaleX) : Math.Abs(scaleX);
             rt.sizeDelta = new Vector2(width, height);
             rt.anchoredPosition = new Vector2(x, y);
-            rt.localScale = new Vector3(scaleX, scaleY, 1f);
+            rt.localScale = new Vector3(signedScaleX, scaleY, 1f);
             rt.localEulerAngles = new Vector3(0f, 0f, rotationDeg);
         }
 

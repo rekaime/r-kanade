@@ -254,7 +254,8 @@ namespace FemmeSouleMoveMod
                 displayH,
                 pose.RotationDeg,
                 pose.ScaleX,
-                pose.ScaleY);
+                pose.ScaleY,
+                pose.FlipX);
         }
 
         private float ComputeSpriteAspectRatio()
