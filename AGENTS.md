@@ -78,6 +78,7 @@
 
 - **唯一真源与版本四处一致**：版本号、名称、权限与平台以 `mods/<ModId>/AssemblyInfo.cs` 为准，且须与 `<ModId>.csproj`（`<Version>`）、`ModEntry.Version`、`<ModId>.json` 保持完全一致；改动后运行 `apcsm sync mods\<ModId>` 同步 sidecar 与 `config.json`（注意 `apcsm sync` 会保留既有 `config.json` 值，修改默认值后须核对包审查摘要）。
 - **玩家文案风格**：`config.json` 与模组 `README.md` 面向玩家撰写，追求简短直白、自然生动，避免在玩家文档中堆砌底层 RPC / 类名等工程汇报术语。
+- **Forge 网页投稿登录提示**：向 Forge 工坊（`https://forge.hiynet.com/submit`）投稿时若页面显示未登录，可先尝试点击右上角「登录」→「GitHub」以尝试复用浏览器既有 GitHub 登录态；若仍需账号密码/二次验证再暂停交由用户手动完成（严禁在仓库中保存任何登录态、Cookie 或 Token）。
 - **高频快捷命令**：
   - 新建模组骨架：`.\scripts\new-mod.ps1 -ModId <ModId> -Name "<中文名>"`
   - 纯逻辑关键链路回归：`.\scripts\test-logic.ps1`
