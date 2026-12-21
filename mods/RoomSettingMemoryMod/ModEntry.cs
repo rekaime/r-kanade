@@ -25,19 +25,20 @@ namespace RoomSettingMemoryMod
     }
 
     /// <summary>
-    /// 纯事件驱动、零轮询（未覆写 OnUpdate）的按模式房间/匹配配置记忆器：
-    /// 1) 开局记录：订阅 StartGameS2C / StartMatchS2C / MatchSuccessS2C，在游戏真正开始时按 MapModeType 记下该模式的难度、地图等配置；
-    /// 2) 进模式覆盖：订阅 UIManager.signal.showPanel（进入房间列表/匹配入口）、QueryRoomS2C（切换房间列表模式）与 CreateMatchTeamS2C（进入匹配队伍），
-    ///    下次进入相同模式时按 config.json 勾选开关将上次记录注入 RoomDefaultSetting，不同模式互不串扰。
+    /// 场景白名单隔离 + 选框能力前置校验 + 纯事件驱动（零轮询）的房间/匹配配置记忆器：
+    /// 1) 开局记录：订阅 StartGameS2C / StartMatchS2C / MatchSuccessS2C，直接从权威服务端 Room / MatchData 按模式记录，
+    ///    完全排除单人/练习/战役/新手/试玩模式，且不再依赖 RoomDefaultSetting；
+    /// 2) 场景白名单隔离：Room* 字段仅在 RoomListPanel 存活期生效，Match* 字段仅在 MatchEntrancePanel / MatchPanel 存活期生效；
+    ///    通过 UIManager.signal.showPanel + IBasePanel.onShown / onClose（覆盖 ReturnToLastPanel）离开即刻精确回滚；
+    /// 3) 选框可编辑性与配置表前置校验：写入前逐项校验 BattleConfig.IsPractice / IsSingleGameModel、GameModeInfoConfigure
+    ///    与 ChoosingTimeLimit.RoomsettingDict，不可编辑或缺失选框时 fail-closed 拒绝注入；
+    /// 4) 热重载/卸载即时收束：关闭 enabled、关闭单个子项开关或卸载模组时立即按所有权回滚并注销事件。
     /// </summary>
     public sealed class RoomSettingMemoryController : ModBase
     {
         private const string ModId = "RoomSettingMemoryMod";
         private const int ExtremeDifficultyValue = 4;
 
-        // 静态缓存 RoomDefaultSetting 的私有初始化标志位，用于：
-        // 1) 开局时确认 UI 索引字段确实被设置过（避免记录未初始化的 0）；
-        // 2) 切换到未记录的新模式时，清掉前一个模式由本模组注入的旧值，避免跨模式串值。
         private const BindingFlags PrivateInstance = BindingFlags.NonPublic | BindingFlags.Instance;
         private static readonly FieldInfo FieldRoomDifficultyInit = typeof(RoomDefaultSetting).GetField("_roomDifficultyInitialized", PrivateInstance);
         private static readonly FieldInfo FieldRoomMapInit = typeof(RoomDefaultSetting).GetField("_roomMapInitialized", PrivateInstance);
@@ -47,19 +48,26 @@ namespace RoomSettingMemoryMod
         private static readonly FieldInfo FieldRoomLabelInit = typeof(RoomDefaultSetting).GetField("_roomLabelInitialized", PrivateInstance);
         private static readonly FieldInfo FieldMatchDifficultyInit = typeof(RoomDefaultSetting).GetField("_matchDifficultyInitialized", PrivateInstance);
         private static readonly FieldInfo FieldMatchMapInit = typeof(RoomDefaultSetting).GetField("_matchMapInitialized", PrivateInstance);
+        private static readonly FieldInfo FieldMatchGameModeInit = typeof(RoomDefaultSetting).GetField("_matchGameModeInitialized", PrivateInstance);
 
         private readonly MemoryConfig _cfg = new MemoryConfig();
         private readonly List<IDisposable> _rpcSubscriptions = new List<IDisposable>();
+        private readonly InjectionTracker _tracker = new InjectionTracker();
         private MemoryState _state = new MemoryState();
         private string _stateFilePath = string.Empty;
 
+        private bool _eventsSubscribed;
         private UIManager _subscribedUiManager;
-        private RoomDefaultSetting _lastAppliedSetting;
+        private IBasePanel _hookedRoomListPanel;
+        private IBasePanel _hookedMatchEntrancePanel;
+        private IBasePanel _hookedMatchPanel;
+
+        private MemoryScope _activeScope = MemoryScope.None;
+        private RoomDefaultSetting _trackedSetting;
         private int _lastAppliedRoomMode = -1;
-        private int _lastInjectedRoomMode = -1;
 
         public override string Name => "记到起房间配置";
-        public override string Version => "1.0.3";
+        public override string Version => "1.1.0";
         public override string Author => "rekaime";
         public override string Description => "记住你每个模式上次开局的难度、地图和房间规则，重启游戏也不用每次重选；不同模式分开记录互不打架，想自动填回哪些项全由你勾选。";
 
@@ -75,21 +83,35 @@ namespace RoomSettingMemoryMod
             _stateFilePath = ResolveStateFilePath();
             _state = MemoryState.Load(_stateFilePath, Log);
 
+            bool stateDirty = _state.PrunedStaleEntries;
             if (!_cfg.RememberRoomPassword && _state.ClearAllPasswords())
+            {
+                stateDirty = true;
+            }
+            if (stateDirty)
             {
                 _state.Save(_stateFilePath, Log);
             }
 
-            SubscribeEvents();
-            Context?.RegisterCleanup(UnsubscribeEvents);
+            Context?.RegisterCleanup(CleanupAndTeardown);
 
-            Log.Info("记到起房间配置已就绪（已载入房间模式记录 " + _state.RoomModes.Count + " 项、匹配模式记录 " + _state.MatchModes.Count + " 项）。");
+            if (_cfg.Enabled)
+            {
+                SubscribeEvents();
+                SyncScopeWithCurrentPanel(forceReapply: true);
+            }
+
+            Log.Info("记到起房间配置已就绪（enabled=" + _cfg.Enabled
+                + "，房间模式记录 " + _state.RoomModes.Count
+                + " 项，匹配模式记录 " + _state.MatchModes.Count + " 项）。");
         }
 
         public override void OnSceneLoaded(Scene scene, LoadSceneMode mode)
         {
-            // 仅在切场景时低频兜底检查 UIManager 信号挂载，零每帧开销
+            if (!_cfg.Enabled) return;
+
             EnsureUiSignalHooked();
+            SyncScopeWithCurrentPanel(forceReapply: false);
         }
 
         public override void OnConfigChanged()
@@ -105,19 +127,45 @@ namespace RoomSettingMemoryMod
                 _state.Save(_stateFilePath, Log);
             }
 
-            _lastAppliedSetting = null;
+            if (!_cfg.Enabled)
+            {
+                ExitAllScopesAndRevert();
+                UnsubscribeEvents();
+                Log.Info("记到起房间配置已热重载关闭，已回滚当前会话注入并注销监听。");
+                return;
+            }
+
+            // 仅关闭单个子项开关时，立即回滚对应已注入字段
+            RoomDefaultSetting setting = TryGetRoomDefaultSetting();
+            RevertTrackedFields(setting, ModePolicy.ComputeDisabledFieldsMask(_cfg));
             _lastAppliedRoomMode = -1;
-            _lastInjectedRoomMode = -1;
-            Log.Info("记到起房间配置已热重载（enabled=" + _cfg.Enabled + "）。");
+
+            if (!_eventsSubscribed)
+            {
+                SubscribeEvents();
+            }
+            else
+            {
+                EnsureUiSignalHooked();
+            }
+
+            SyncScopeWithCurrentPanel(forceReapply: true);
+            Log.Info("记到起房间配置已热重载（enabled=true）。");
         }
 
         public override void OnUnload()
         {
+            CleanupAndTeardown();
+        }
+
+        private void CleanupAndTeardown()
+        {
+            ExitAllScopesAndRevert();
             UnsubscribeEvents();
         }
 
         // =====================================================================
-        // 事件订阅与清理
+        // 事件订阅、面板生命周期挂钩与清理
         // =====================================================================
 
         private void SubscribeEvents()
@@ -130,13 +178,17 @@ namespace RoomSettingMemoryMod
             _rpcSubscriptions.Add(RpcCallbackHub.Subscribe<StartMatchS2CRPC, StartMatchS2C>(OnStartMatchS2C, ModId));
             _rpcSubscriptions.Add(RpcCallbackHub.Subscribe<MatchSuccessS2CRPC, MatchSuccessS2C>(OnMatchSuccessS2C, ModId));
 
-            // 恢复事件：进入房间列表 / 切换房间列表模式 / 进入匹配队伍时按模式套用
+            // 恢复事件：仅在对应白名单面板存活期内按模式套用
             _rpcSubscriptions.Add(RpcCallbackHub.Subscribe<QueryRoomS2CRPC, QueryRoomS2C>(OnQueryRoomS2C, ModId));
             _rpcSubscriptions.Add(RpcCallbackHub.Subscribe<CreateMatchTeamS2CRPC, CreateMatchTeamS2C>(OnCreateMatchTeamS2C, ModId));
+
+            _eventsSubscribed = true;
         }
 
         private void UnsubscribeEvents()
         {
+            _eventsSubscribed = false;
+
             for (int i = 0; i < _rpcSubscriptions.Count; i++)
             {
                 try { _rpcSubscriptions[i]?.Dispose(); }
@@ -151,36 +203,282 @@ namespace RoomSettingMemoryMod
                 _subscribedUiManager = null;
             }
 
-            _lastAppliedSetting = null;
+            UnhookPanel(ref _hookedRoomListPanel, OnRoomListPanelShown, OnRoomListPanelClose);
+            UnhookPanel(ref _hookedMatchEntrancePanel, OnMatchEntrancePanelShown, OnMatchEntrancePanelClose);
+            UnhookPanel(ref _hookedMatchPanel, OnMatchPanelShown, OnMatchPanelClose);
+
+            _activeScope = MemoryScope.None;
             _lastAppliedRoomMode = -1;
-            _lastInjectedRoomMode = -1;
         }
 
         private void EnsureUiSignalHooked()
         {
-            if (!SimpleSingletonProvider<UIManager>.hasInstance) return;
+            if (!_cfg.Enabled || !SimpleSingletonProvider<UIManager>.hasInstance) return;
+
             UIManager uiMgr = SimpleSingletonProvider<UIManager>.inst;
-            if (uiMgr == null || ReferenceEquals(uiMgr, _subscribedUiManager)) return;
+            if (uiMgr == null) return;
 
-            if (_subscribedUiManager != null)
+            if (!ReferenceEquals(uiMgr, _subscribedUiManager))
             {
-                try { _subscribedUiManager.signal?.showPanel?.RemoveListener(OnPanelShown); }
-                catch { }
+                if (_subscribedUiManager != null)
+                {
+                    try { _subscribedUiManager.signal?.showPanel?.RemoveListener(OnPanelShown); }
+                    catch { }
+                }
+
+                try
+                {
+                    uiMgr.signal?.showPanel?.AddListener(OnPanelShown);
+                    _subscribedUiManager = uiMgr;
+                }
+                catch (Exception ex)
+                {
+                    Log.Warn("订阅 UIManager.signal.showPanel 失败：" + ex.Message);
+                }
             }
 
-            try
+            EnsurePanelHooked(uiMgr.currentPanel);
+        }
+
+        private void EnsurePanelHooked(IBasePanel panel)
+        {
+            if (panel == null) return;
+
+            if (panel is RoomListPanel)
             {
-                uiMgr.signal?.showPanel?.AddListener(OnPanelShown);
-                _subscribedUiManager = uiMgr;
+                HookPanel(ref _hookedRoomListPanel, panel, OnRoomListPanelShown, OnRoomListPanelClose);
             }
-            catch (Exception ex)
+            else if (panel is MatchEntrancePanel)
             {
-                Log.Warn("订阅 UIManager.signal.showPanel 失败：" + ex.Message);
+                HookPanel(ref _hookedMatchEntrancePanel, panel, OnMatchEntrancePanelShown, OnMatchEntrancePanelClose);
+            }
+            else if (panel is MatchPanel)
+            {
+                HookPanel(ref _hookedMatchPanel, panel, OnMatchPanelShown, OnMatchPanelClose);
             }
         }
 
+        private void HookPanel(ref IBasePanel slot, IBasePanel panel, System.Action onShown, System.Action onClose)
+        {
+            if (ReferenceEquals(slot, panel)) return;
+
+            UnhookPanel(ref slot, onShown, onClose);
+            try
+            {
+                panel.onShown?.AddListener(onShown);
+                panel.onClose?.AddListener(onClose);
+                slot = panel;
+            }
+            catch (Exception ex)
+            {
+                Log.Warn("订阅面板生命周期信号失败：" + ex.Message);
+            }
+        }
+
+        private static void UnhookPanel(ref IBasePanel slot, System.Action onShown, System.Action onClose)
+        {
+            if (slot == null) return;
+
+            try { slot.onShown?.RemoveListener(onShown); }
+            catch { }
+            try { slot.onClose?.RemoveListener(onClose); }
+            catch { }
+            slot = null;
+        }
+
         // =====================================================================
-        // 1. 开局记录（Record on Game Start）
+        // 1. 白名单场景作用域状态机（进入注入，离开即刻回滚）
+        // =====================================================================
+
+        private void OnPanelShown(UIPanelType panelType)
+        {
+            if (!_cfg.Enabled) return;
+
+            try
+            {
+                IBasePanel current = TryGetCurrentPanel();
+                EnsurePanelHooked(current);
+
+                MemoryScope targetScope = ModePolicy.ResolveScopeForPanelType((int)panelType);
+                bool scopeChanged = _activeScope != targetScope;
+                TransitionToScope(targetScope, panelType, forceReapply: scopeChanged);
+            }
+            catch (Exception ex)
+            {
+                Log.Warn("切换面板同步配置作用域失败：" + ex.Message);
+            }
+        }
+
+        private void OnRoomListPanelShown()
+        {
+            if (!_cfg.Enabled) return;
+
+            try
+            {
+                TransitionToScope(MemoryScope.CustomRoom, UIPanelType.RoomList, forceReapply: true);
+            }
+            catch (Exception ex)
+            {
+                Log.Warn("房间列表显示时同步配置失败：" + ex.Message);
+            }
+        }
+
+        private void OnRoomListPanelClose()
+        {
+            try
+            {
+                ExitCustomRoomScope();
+                if (_activeScope == MemoryScope.CustomRoom)
+                {
+                    _activeScope = MemoryScope.None;
+                }
+            }
+            catch (Exception ex)
+            {
+                Log.Warn("离开房间列表回滚配置失败：" + ex.Message);
+            }
+        }
+
+        private void OnMatchEntrancePanelShown()
+        {
+            if (!_cfg.Enabled) return;
+
+            try
+            {
+                TransitionToScope(MemoryScope.Match, UIPanelType.MatchEntrance, forceReapply: true);
+            }
+            catch (Exception ex)
+            {
+                Log.Warn("匹配入口显示时同步配置失败：" + ex.Message);
+            }
+        }
+
+        private void OnMatchEntrancePanelClose()
+        {
+            try
+            {
+                ExitMatchScope();
+                if (_activeScope == MemoryScope.Match)
+                {
+                    _activeScope = MemoryScope.None;
+                }
+            }
+            catch (Exception ex)
+            {
+                Log.Warn("离开匹配入口回滚配置失败：" + ex.Message);
+            }
+        }
+
+        private void OnMatchPanelShown()
+        {
+            if (!_cfg.Enabled) return;
+
+            try
+            {
+                TransitionToScope(MemoryScope.Match, UIPanelType.Match, forceReapply: true);
+            }
+            catch (Exception ex)
+            {
+                Log.Warn("匹配队伍面板显示时同步配置失败：" + ex.Message);
+            }
+        }
+
+        private void OnMatchPanelClose()
+        {
+            try
+            {
+                ExitMatchScope();
+                if (_activeScope == MemoryScope.Match)
+                {
+                    _activeScope = MemoryScope.None;
+                }
+            }
+            catch (Exception ex)
+            {
+                Log.Warn("离开匹配队伍面板回滚配置失败：" + ex.Message);
+            }
+        }
+
+        private void SyncScopeWithCurrentPanel(bool forceReapply)
+        {
+            try
+            {
+                IBasePanel current = TryGetCurrentPanel();
+                EnsurePanelHooked(current);
+
+                if (current is RoomListPanel)
+                {
+                    TransitionToScope(MemoryScope.CustomRoom, UIPanelType.RoomList, forceReapply);
+                }
+                else if (current is MatchEntrancePanel)
+                {
+                    TransitionToScope(MemoryScope.Match, UIPanelType.MatchEntrance, forceReapply);
+                }
+                else if (current is MatchPanel)
+                {
+                    TransitionToScope(MemoryScope.Match, UIPanelType.Match, forceReapply);
+                }
+                else
+                {
+                    ExitAllScopesAndRevert();
+                }
+            }
+            catch (Exception ex)
+            {
+                Log.Warn("校验当前面板作用域失败：" + ex.Message);
+            }
+        }
+
+        private void TransitionToScope(MemoryScope targetScope, UIPanelType panelType, bool forceReapply)
+        {
+            if (targetScope != MemoryScope.CustomRoom)
+            {
+                ExitCustomRoomScope();
+            }
+            if (targetScope != MemoryScope.Match)
+            {
+                ExitMatchScope();
+            }
+
+            _activeScope = targetScope;
+
+            if (targetScope == MemoryScope.CustomRoom)
+            {
+                ApplyCurrentRoomListMode(forceReapply);
+            }
+            else if (targetScope == MemoryScope.Match)
+            {
+                if (panelType == UIPanelType.MatchEntrance)
+                {
+                    ApplyMatchEntranceDefaults();
+                }
+                else if (panelType == UIPanelType.Match)
+                {
+                    ApplyCurrentMatchPanelDefaults();
+                }
+            }
+        }
+
+        private void ExitCustomRoomScope()
+        {
+            RevertTrackedFields(TryGetRoomDefaultSetting(), InjectedSettingField.AllRoom);
+            _lastAppliedRoomMode = -1;
+        }
+
+        private void ExitMatchScope()
+        {
+            RevertTrackedFields(TryGetRoomDefaultSetting(), InjectedSettingField.AllMatch);
+        }
+
+        private void ExitAllScopesAndRevert()
+        {
+            RevertTrackedFields(TryGetRoomDefaultSetting(), InjectedSettingField.All);
+            _activeScope = MemoryScope.None;
+            _lastAppliedRoomMode = -1;
+        }
+
+        // =====================================================================
+        // 2. 开局记录（直接读权威服务端 Room / MatchData，排除一切单人/不可编辑模式）
         // =====================================================================
 
         private void OnStartGameS2C(StartGameS2C model, int errId, bool isDispatch)
@@ -193,6 +491,7 @@ namespace RoomSettingMemoryMod
 
                 Room room = model?.Room ?? TryGetCurrentRoom();
                 if (room == null || room.MapType <= 0) return;
+                if (IsSingleOrPracticeMode(room.MapType)) return;
 
                 // 匹配对局走 Match 记录，避免与自定义房间混记
                 if (room.IsMatchRoom || (room.MatchTeamIds != null && room.MatchTeamIds.Count > 0))
@@ -227,7 +526,7 @@ namespace RoomSettingMemoryMod
                 if (matchData == null) return;
 
                 int mode = (int)matchData.GetCurMapMode();
-                if (mode <= 0) return;
+                if (mode <= 0 || IsSingleOrPracticeMode(mode)) return;
 
                 RecordMatchFromValues(mode, matchData.MatchMapId, matchData.MatchDifficulty);
             }
@@ -248,6 +547,7 @@ namespace RoomSettingMemoryMod
                 Room room = model?.Room;
                 if (room != null && room.MapType > 0)
                 {
+                    if (IsSingleOrPracticeMode(room.MapType)) return;
                     RecordMatchFromValues(room.MapType, room.MapId, room.Difficulty);
                     return;
                 }
@@ -256,7 +556,7 @@ namespace RoomSettingMemoryMod
                 if (matchData == null) return;
 
                 int mode = (int)matchData.GetCurMapMode();
-                if (mode > 0)
+                if (mode > 0 && !IsSingleOrPracticeMode(mode))
                 {
                     RecordMatchFromValues(mode, matchData.MatchMapId, matchData.MatchDifficulty);
                 }
@@ -270,11 +570,13 @@ namespace RoomSettingMemoryMod
         private void RecordRoomOnGameStart(Room room)
         {
             int mode = room.MapType;
+            RoomSettingCapabilities caps = EvaluateRoomCapabilities(mode);
+            if (!caps.IsEditable) return;
+
             RoomModeMemory mem = _state.GetOrCreateRoomMode(mode);
-            RoomDefaultSetting setting = TryGetRoomDefaultSetting();
             bool dirty = false;
 
-            if (_cfg.RememberRoomDifficulty && room.Difficulty >= 0)
+            if (_cfg.RememberRoomDifficulty && caps.HasDifficulty && room.Difficulty >= 0)
             {
                 if (!mem.HasDifficulty || mem.Difficulty != room.Difficulty)
                 {
@@ -290,7 +592,7 @@ namespace RoomSettingMemoryMod
                 }
             }
 
-            if (_cfg.RememberRoomMap && room.MapId > 0)
+            if (_cfg.RememberRoomMap && caps.HasMap && room.MapId > 0)
             {
                 if (!mem.HasMapId || mem.MapId != room.MapId)
                 {
@@ -300,50 +602,50 @@ namespace RoomSettingMemoryMod
                 }
             }
 
-            if (setting != null)
+            if (_cfg.RememberRoomThinkTime && caps.HasChoosingTime
+                && TryResolveThinkTimeIndex(room.TimePlan, out int thinkTimeIdx))
             {
-                if (_cfg.RememberRoomThinkTime && IsFieldInitialized(setting, FieldRoomThinkTimeInit) && setting.RoomThinkTimeIndex >= 0)
+                if (!mem.HasThinkTimeIndex || mem.ThinkTimeIndex != thinkTimeIdx)
                 {
-                    if (!mem.HasThinkTimeIndex || mem.ThinkTimeIndex != setting.RoomThinkTimeIndex)
-                    {
-                        mem.HasThinkTimeIndex = true;
-                        mem.ThinkTimeIndex = setting.RoomThinkTimeIndex;
-                        dirty = true;
-                    }
-                }
-
-                if (_cfg.RememberRoomGameSpeed && IsFieldInitialized(setting, FieldRoomGameSpeedInit) && setting.RoomGameSpeedIndex >= 0)
-                {
-                    if (!mem.HasGameSpeedIndex || mem.GameSpeedIndex != setting.RoomGameSpeedIndex)
-                    {
-                        mem.HasGameSpeedIndex = true;
-                        mem.GameSpeedIndex = setting.RoomGameSpeedIndex;
-                        dirty = true;
-                    }
-                }
-
-                if (_cfg.RememberRoomUpgrade && IsFieldInitialized(setting, FieldRoomUpgradeInit) && setting.RoomUpgrade >= 0)
-                {
-                    if (!mem.HasUpgradeIndex || mem.UpgradeIndex != setting.RoomUpgrade)
-                    {
-                        mem.HasUpgradeIndex = true;
-                        mem.UpgradeIndex = setting.RoomUpgrade;
-                        dirty = true;
-                    }
-                }
-
-                if (_cfg.RememberRoomLabel && IsFieldInitialized(setting, FieldRoomLabelInit) && setting.RoomLabelIndex >= 0)
-                {
-                    if (!mem.HasLabelIndex || mem.LabelIndex != setting.RoomLabelIndex)
-                    {
-                        mem.HasLabelIndex = true;
-                        mem.LabelIndex = setting.RoomLabelIndex;
-                        dirty = true;
-                    }
+                    mem.HasThinkTimeIndex = true;
+                    mem.ThinkTimeIndex = thinkTimeIdx;
+                    dirty = true;
                 }
             }
 
-            if (_cfg.RememberRoomPassword)
+            if (_cfg.RememberRoomGameSpeed && caps.HasGameSpeed
+                && TryResolveGameSpeedIndex(room.SpeedType, out int gameSpeedIdx))
+            {
+                if (!mem.HasGameSpeedIndex || mem.GameSpeedIndex != gameSpeedIdx)
+                {
+                    mem.HasGameSpeedIndex = true;
+                    mem.GameSpeedIndex = gameSpeedIdx;
+                    dirty = true;
+                }
+            }
+
+            if (_cfg.RememberRoomUpgrade && caps.HasUpgrade
+                && TryResolveUpgradeIndex(mode, room.UpgradePlan, out int upgradeIdx))
+            {
+                if (!mem.HasUpgradeIndex || mem.UpgradeIndex != upgradeIdx)
+                {
+                    mem.HasUpgradeIndex = true;
+                    mem.UpgradeIndex = upgradeIdx;
+                    dirty = true;
+                }
+            }
+
+            if (_cfg.RememberRoomLabel && caps.HasLabel && room.RoomLabel >= 0)
+            {
+                if (!mem.HasLabelIndex || mem.LabelIndex != room.RoomLabel)
+                {
+                    mem.HasLabelIndex = true;
+                    mem.LabelIndex = room.RoomLabel;
+                    dirty = true;
+                }
+            }
+
+            if (_cfg.RememberRoomPassword && caps.HasPassword)
             {
                 string pwd = room.Pwd ?? string.Empty;
                 if (!mem.HasPassword || !string.Equals(mem.Password, pwd, StringComparison.Ordinal))
@@ -354,7 +656,6 @@ namespace RoomSettingMemoryMod
                 }
             }
 
-            // 无论本次是否有字段变更，只要开过局就重置已注入标记，确保下次再进房间列表时按最新记忆重新同步
             _lastAppliedRoomMode = -1;
 
             if (dirty)
@@ -366,10 +667,10 @@ namespace RoomSettingMemoryMod
 
         private void RecordMatchFromValues(int mode, int mapId, int difficulty)
         {
-            if (mode <= 0) return;
+            if (!IsSupportedMatchModeForRecord(mode)) return;
 
             MatchModeMemory mem = _state.GetOrCreateMatchMode(mode);
-            bool isPve = IsPveMode(mode);
+            bool isPve = IsMultiplayerPveMode(mode);
             bool dirty = false;
 
             if (isPve)
@@ -427,38 +728,25 @@ namespace RoomSettingMemoryMod
         }
 
         // =====================================================================
-        // 2. 进入同模式时覆盖（Apply per Mode on Entry / Switch）
+        // 3. 白名单场景内注入（RoomList / MatchEntrance / Match）
         // =====================================================================
-
-        private void OnPanelShown(UIPanelType panelType)
-        {
-            if (!_cfg.Enabled) return;
-
-            try
-            {
-                if (panelType == UIPanelType.RoomList)
-                {
-                    ApplyCurrentRoomListMode(forceReapply: true);
-                }
-                else if (panelType == UIPanelType.MatchEntrance)
-                {
-                    ApplyMatchEntranceDefaults();
-                }
-            }
-            catch (Exception ex)
-            {
-                Log.Warn("切换面板自动载入房间配置失败：" + ex.Message);
-            }
-        }
 
         private void OnQueryRoomS2C(QueryRoomS2C model, int errId, bool isDispatch)
         {
-            EnsureUiSignalHooked();
             if (!_cfg.Enabled || errId != 0) return;
 
             try
             {
-                // 每次进入房间列表或切换房间列表模式标签都会触发 QueryRoomS2C，此时 roomList.mapModeType 已是新模式
+                EnsureUiSignalHooked();
+
+                // 严格校验前台确实是 RoomListPanel，封死离页后延迟回包污染其他场景的竞态
+                if (!IsCurrentPanelRoomList())
+                {
+                    ExitCustomRoomScope();
+                    return;
+                }
+
+                _activeScope = MemoryScope.CustomRoom;
                 ApplyCurrentRoomListMode(forceReapply: false);
             }
             catch (Exception ex)
@@ -469,18 +757,22 @@ namespace RoomSettingMemoryMod
 
         private void OnCreateMatchTeamS2C(CreateMatchTeamS2C model, int errId, bool isDispatch)
         {
-            EnsureUiSignalHooked();
             if (!_cfg.Enabled || errId != 0) return;
 
             try
             {
+                EnsureUiSignalHooked();
+                if (!IsCurrentPanelMatchScope()) return;
+
                 MatchTeamInfo team = model?.Team;
                 if (team == null) return;
 
                 int mode = (int)team.Mode;
-                if (mode <= 0) return;
+                if (!IsSupportedMatchModeForRecord(mode)) return;
 
-                bool isPve = IsPveMode(mode);
+                _activeScope = MemoryScope.Match;
+
+                bool isPve = IsMultiplayerPveMode(mode);
                 bool hasModeMem = _state.MatchModes.TryGetValue(mode, out MatchModeMemory mem);
                 bool hasFallbackDifficulty = !hasModeMem && isPve && _cfg.RememberMatchDifficulty
                     && _state.HasLastMatchDifficulty && _state.LastMatchDifficulty >= 0;
@@ -488,17 +780,17 @@ namespace RoomSettingMemoryMod
                 RoomDefaultSetting setting = TryGetRoomDefaultSetting();
                 if (!hasModeMem)
                 {
-                    // 未记录过的新匹配模式：地图标志清空防串图，但 PVE 难度按预期沿用上局最近难度（不支持时由下方校验安全降级）
                     if (setting != null)
                     {
-                        if (_cfg.RememberMatchMap) SetFieldInitialized(setting, FieldMatchMapInit, false);
+                        EnsureTrackedSettingInstance(setting);
+                        RevertTrackedFields(setting, InjectedSettingField.MatchMap);
                         if (hasFallbackDifficulty)
                         {
-                            setting.UpdateMatchDifficulty(_state.LastMatchDifficulty);
+                            InjectMatchDifficulty(setting, _state.LastMatchDifficulty);
                         }
-                        else if (_cfg.RememberMatchDifficulty)
+                        else
                         {
-                            SetFieldInitialized(setting, FieldMatchDifficultyInit, false);
+                            RevertTrackedFields(setting, InjectedSettingField.MatchDifficulty);
                         }
                     }
                     if (!hasFallbackDifficulty) return;
@@ -508,11 +800,13 @@ namespace RoomSettingMemoryMod
                     ApplyMatchModeToDefaultSetting(setting, mode, mem);
                 }
 
-                // 若玩家从其它模式切换至此模式，导致 CreateMatchTeamC2S 用到了前一个模式的预填值，
-                // 在“确认自己是队长（fail-closed）且当前单人建队”的前提下，自动切到当前模式（或跨模式回退）上次开局的合法地图/难度。
+                // 仅在确认自己是队长（fail-closed）、单人建队且队伍尚未进入匹配/对局态时，自动同步合法地图/难度。
+                // 注意：RpcCallbackHub 先调模组 Observer 再调游戏原版回调，此时 matchData._matchStatus 尚未由 UpdateMatchInfo 更新，
+                // 因此必须校验回包自身的 team.State（>=2 表示已匹配中/对局中），绝不可读尚未刷新的 matchData.IsVailOperate()。
                 long myId = TryGetMyPlayerId();
                 if (myId <= 0 || team.LeaderId != myId) return;
                 if (team.Players != null && team.Players.Count > 1) return;
+                if ((int)team.State >= 2) return;
 
                 MatchLogic matchLogic = TryGetMatchLogic();
                 MatchData matchData = matchLogic?.matchData;
@@ -523,7 +817,6 @@ namespace RoomSettingMemoryMod
 
                 if (hasModeMem && _cfg.RememberMatchMap && mem.HasMap && mem.MapId > 0)
                 {
-                    // 借助游戏原生 GetDefaultMapInfo 校验当前轮换图池与极限难度合法性，避免向服务端发送过期地图
                     ValueTuple<int, int> resolved = matchData.GetDefaultMapInfo(mode);
                     if (resolved.Item1 > 0 && resolved.Item1 == mem.MapId)
                     {
@@ -551,7 +844,6 @@ namespace RoomSettingMemoryMod
                         ? mem.Difficulty
                         : (_state.HasLastMatchDifficulty && _state.LastMatchDifficulty >= 0 ? _state.LastMatchDifficulty : -1);
 
-                    // 若当前地图/模式不支持该难度或未解锁，安静保留房间默认难度，不发非法 RPC
                     if (desiredDifficulty >= 0
                         && team.Difficulty != ExtremeDifficultyValue
                         && CanApplyMatchDifficulty(matchData, team.MapId, desiredDifficulty))
@@ -574,222 +866,633 @@ namespace RoomSettingMemoryMod
 
         private void ApplyCurrentRoomListMode(bool forceReapply)
         {
+            if (!IsCurrentPanelRoomList())
+            {
+                ExitCustomRoomScope();
+                return;
+            }
+
             RoomListLogic roomList = TryGetRoomListLogic();
             RoomDefaultSetting setting = TryGetRoomDefaultSetting();
             if (roomList == null || setting == null) return;
 
+            EnsureTrackedSettingInstance(setting);
+
             int mode = roomList.mapModeType;
-            if (mode <= 0) return;
-
-            bool sameSettingInstance = ReferenceEquals(setting, _lastAppliedSetting);
-            if (!forceReapply && sameSettingInstance && mode == _lastAppliedRoomMode) return;
-
-            bool hadOtherModeInjection = sameSettingInstance && _lastInjectedRoomMode > 0 && _lastInjectedRoomMode != mode;
-            if (!sameSettingInstance)
+            RoomSettingCapabilities caps = EvaluateRoomCapabilities(mode);
+            if (!caps.IsEditable)
             {
-                _lastInjectedRoomMode = -1;
+                // 不可编辑/单人/缺配置模式：立即回滚此前房间注入，绝不塞入意外数据
+                RevertTrackedFields(setting, InjectedSettingField.AllRoom);
+                _lastAppliedRoomMode = -1;
+                return;
             }
 
-            _lastAppliedSetting = setting;
+            if (!forceReapply && mode == _lastAppliedRoomMode) return;
             _lastAppliedRoomMode = mode;
+
+            // 先回滚该模式不支持的选框或用户关闭的子开关
+            InjectedSettingField cleanupMask = ModePolicy.ComputeUnsupportedRoomFieldsMask(caps)
+                | (ModePolicy.ComputeDisabledFieldsMask(_cfg) & InjectedSettingField.AllRoom);
+            RevertTrackedFields(setting, cleanupMask);
 
             if (!_state.RoomModes.TryGetValue(mode, out RoomModeMemory mem))
             {
-                // 切到了没有记忆记录的新模式：清除其它模式的地图/密码等标志防串值；
-                // 但难度按预期回退沿用上局最近难度（若当前地图不支持，游戏原生 GetRoomDifficultyIndex 会自动降级到默认难度 0）
-                if (hadOtherModeInjection)
-                {
-                    ClearInjectedRoomFlags(setting);
-                    _lastInjectedRoomMode = -1;
-                }
+                // 切到未记录过的新可编辑模式：先清掉其他模式的地图/规则/密码注入，仅在支持难度选框时按预期回退上局难度
+                RevertTrackedFields(setting, InjectedSettingField.AllRoom & ~InjectedSettingField.RoomDifficulty);
 
-                if (_cfg.RememberRoomDifficulty && _state.HasLastRoomDifficulty && _state.LastRoomDifficulty >= 0)
+                if (caps.HasDifficulty && _cfg.RememberRoomDifficulty
+                    && _state.HasLastRoomDifficulty && _state.LastRoomDifficulty >= 0
+                    && IsDifficultyUnlocked(_state.LastRoomDifficulty))
                 {
-                    setting.UpdateRoomDifficulty(_state.LastRoomDifficulty);
-                    _lastInjectedRoomMode = mode;
+                    InjectRoomDifficulty(setting, _state.LastRoomDifficulty);
                     Log.Info("新房间模式 " + (MapModeType)mode + " 暂无独立记录，已沿用上局难度=" + _state.LastRoomDifficulty + "（不支持时将自动降级默认难度）。");
+                }
+                else
+                {
+                    RevertTrackedFields(setting, InjectedSettingField.RoomDifficulty);
                 }
                 return;
             }
 
             int applied = 0;
 
-            if (_cfg.RememberRoomDifficulty)
+            if (caps.HasDifficulty && _cfg.RememberRoomDifficulty)
             {
-                if (mem.HasDifficulty && mem.Difficulty >= 0)
+                if (mem.HasDifficulty && mem.Difficulty >= 0 && IsDifficultyUnlocked(mem.Difficulty))
                 {
-                    setting.UpdateRoomDifficulty(mem.Difficulty);
+                    InjectRoomDifficulty(setting, mem.Difficulty);
                     applied++;
                 }
-                else if (_state.HasLastRoomDifficulty && _state.LastRoomDifficulty >= 0)
+                else if (_state.HasLastRoomDifficulty && _state.LastRoomDifficulty >= 0
+                    && IsDifficultyUnlocked(_state.LastRoomDifficulty))
                 {
-                    setting.UpdateRoomDifficulty(_state.LastRoomDifficulty);
+                    InjectRoomDifficulty(setting, _state.LastRoomDifficulty);
                     applied++;
                 }
-                else if (hadOtherModeInjection)
+                else
                 {
-                    SetFieldInitialized(setting, FieldRoomDifficultyInit, false);
+                    RevertTrackedFields(setting, InjectedSettingField.RoomDifficulty);
                 }
             }
 
-            if (_cfg.RememberRoomMap)
+            if (caps.HasMap && _cfg.RememberRoomMap)
             {
                 if (mem.HasMapId && mem.MapId > 0)
                 {
-                    setting.UpdateRoomMapId(mem.MapId);
+                    InjectRoomMapId(setting, mem.MapId);
                     applied++;
                 }
-                else if (hadOtherModeInjection)
+                else
                 {
-                    SetFieldInitialized(setting, FieldRoomMapInit, false);
+                    RevertTrackedFields(setting, InjectedSettingField.RoomMapId);
                 }
             }
 
-            if (_cfg.RememberRoomThinkTime)
+            if (caps.HasChoosingTime && _cfg.RememberRoomThinkTime)
             {
                 if (mem.HasThinkTimeIndex && mem.ThinkTimeIndex >= 0)
                 {
-                    setting.UpdateRoomThinkTimeIndex(mem.ThinkTimeIndex);
+                    InjectRoomThinkTime(setting, mem.ThinkTimeIndex);
                     applied++;
                 }
-                else if (hadOtherModeInjection)
+                else
                 {
-                    SetFieldInitialized(setting, FieldRoomThinkTimeInit, false);
+                    RevertTrackedFields(setting, InjectedSettingField.RoomThinkTime);
                 }
             }
 
-            if (_cfg.RememberRoomGameSpeed)
+            if (caps.HasGameSpeed && _cfg.RememberRoomGameSpeed)
             {
                 if (mem.HasGameSpeedIndex && mem.GameSpeedIndex >= 0)
                 {
-                    setting.UpdateRoomGameSpeedIndex(mem.GameSpeedIndex);
+                    InjectRoomGameSpeed(setting, mem.GameSpeedIndex);
                     applied++;
                 }
-                else if (hadOtherModeInjection)
+                else
                 {
-                    SetFieldInitialized(setting, FieldRoomGameSpeedInit, false);
+                    RevertTrackedFields(setting, InjectedSettingField.RoomGameSpeed);
                 }
             }
 
-            if (_cfg.RememberRoomUpgrade)
+            if (caps.HasUpgrade && _cfg.RememberRoomUpgrade)
             {
                 if (mem.HasUpgradeIndex && mem.UpgradeIndex >= 0)
                 {
-                    setting.UpdateRoomUpgradeIndex(mem.UpgradeIndex);
+                    InjectRoomUpgrade(setting, mem.UpgradeIndex);
                     applied++;
                 }
-                else if (hadOtherModeInjection)
+                else
                 {
-                    SetFieldInitialized(setting, FieldRoomUpgradeInit, false);
+                    RevertTrackedFields(setting, InjectedSettingField.RoomUpgrade);
                 }
             }
 
-            if (_cfg.RememberRoomLabel)
+            if (caps.HasLabel && _cfg.RememberRoomLabel)
             {
                 if (mem.HasLabelIndex && mem.LabelIndex >= 0)
                 {
-                    setting.UpdateRoomLabelIndex(mem.LabelIndex);
+                    InjectRoomLabel(setting, mem.LabelIndex);
                     applied++;
                 }
-                else if (hadOtherModeInjection)
+                else
                 {
-                    SetFieldInitialized(setting, FieldRoomLabelInit, false);
+                    RevertTrackedFields(setting, InjectedSettingField.RoomLabel);
                 }
             }
 
-            if (_cfg.RememberRoomPassword)
+            if (caps.HasPassword && _cfg.RememberRoomPassword)
             {
                 if (mem.HasPassword)
                 {
-                    setting.UpdateRoomPassword(mem.Password ?? string.Empty);
+                    InjectRoomPassword(setting, mem.Password ?? string.Empty);
                     applied++;
                 }
-                else if (hadOtherModeInjection)
+                else
                 {
-                    setting.UpdateRoomPassword(string.Empty);
+                    RevertTrackedFields(setting, InjectedSettingField.RoomPassword);
                 }
             }
 
             if (applied > 0)
             {
-                _lastInjectedRoomMode = mode;
                 Log.Info("已为房间模式 " + (MapModeType)mode + " 载入 " + applied + " 项上次开局配置。");
-            }
-            else if (hadOtherModeInjection)
-            {
-                _lastInjectedRoomMode = -1;
             }
         }
 
         private void ApplyMatchEntranceDefaults()
         {
+            if (!IsCurrentPanelMatchScope()) return;
+
             RoomDefaultSetting setting = TryGetRoomDefaultSetting();
             if (setting == null) return;
+            EnsureTrackedSettingInstance(setting);
 
-            if (_cfg.RememberMatchGameMode && _state.HasLastPvpMatchMode && _state.LastPvpMatchMode > 0)
+            if (_cfg.RememberMatchGameMode && _state.HasLastPvpMatchMode
+                && IsEditablePvpMatchModeForApply(_state.LastPvpMatchMode))
             {
-                setting.UpdateMatchGameMode((MapModeType)_state.LastPvpMatchMode);
+                InjectMatchGameMode(setting, _state.LastPvpMatchMode);
+            }
+            else
+            {
+                RevertTrackedFields(setting, InjectedSettingField.MatchGameMode);
             }
 
-            if (_state.HasLastPveMatchMode && _state.MatchModes.TryGetValue(_state.LastPveMatchMode, out MatchModeMemory pveMem))
+            if (_state.HasLastPveMatchMode
+                && IsSupportedMatchModeForRecord(_state.LastPveMatchMode)
+                && _state.MatchModes.TryGetValue(_state.LastPveMatchMode, out MatchModeMemory pveMem))
             {
                 ApplyMatchModeToDefaultSetting(setting, _state.LastPveMatchMode, pveMem);
             }
             else if (_cfg.RememberMatchDifficulty && _state.HasLastMatchDifficulty && _state.LastMatchDifficulty >= 0)
             {
-                setting.UpdateMatchDifficulty(_state.LastMatchDifficulty);
+                InjectMatchDifficulty(setting, _state.LastMatchDifficulty);
+                RevertTrackedFields(setting, InjectedSettingField.MatchMap);
+            }
+            else
+            {
+                RevertTrackedFields(setting, InjectedSettingField.MatchDifficulty | InjectedSettingField.MatchMap);
+            }
+        }
+
+        private void ApplyCurrentMatchPanelDefaults()
+        {
+            if (!IsCurrentPanelMatchScope()) return;
+
+            RoomDefaultSetting setting = TryGetRoomDefaultSetting();
+            MatchData matchData = TryGetMatchData();
+            if (setting == null || matchData == null) return;
+            EnsureTrackedSettingInstance(setting);
+
+            int mode = (int)matchData.GetCurMapMode();
+            if (!IsSupportedMatchModeForRecord(mode))
+            {
+                RevertTrackedFields(setting, InjectedSettingField.AllMatch);
+                return;
+            }
+
+            if (_cfg.RememberMatchGameMode && IsEditablePvpMatchModeForApply(mode))
+            {
+                InjectMatchGameMode(setting, mode);
+            }
+
+            if (_state.MatchModes.TryGetValue(mode, out MatchModeMemory mem))
+            {
+                ApplyMatchModeToDefaultSetting(setting, mode, mem);
+            }
+            else if (IsMultiplayerPveMode(mode) && _cfg.RememberMatchDifficulty
+                && _state.HasLastMatchDifficulty && _state.LastMatchDifficulty >= 0)
+            {
+                InjectMatchDifficulty(setting, _state.LastMatchDifficulty);
+                RevertTrackedFields(setting, InjectedSettingField.MatchMap);
             }
         }
 
         private void ApplyMatchModeToDefaultSetting(RoomDefaultSetting setting, int mode, MatchModeMemory mem)
         {
-            if (IsPveMode(mode) && _cfg.RememberMatchDifficulty && mem.HasDifficulty && mem.Difficulty >= 0)
+            EnsureTrackedSettingInstance(setting);
+
+            if (IsMultiplayerPveMode(mode) && _cfg.RememberMatchDifficulty && mem.HasDifficulty && mem.Difficulty >= 0)
             {
-                setting.UpdateMatchDifficulty(mem.Difficulty);
+                InjectMatchDifficulty(setting, mem.Difficulty);
+            }
+            else
+            {
+                RevertTrackedFields(setting, InjectedSettingField.MatchDifficulty);
             }
 
             if (_cfg.RememberMatchMap && mem.HasMap && mem.MapId > 0)
             {
-                setting.UpdateMatchMap(mem.MapId, mem.IsExtreme);
+                InjectMatchMap(setting, mem.MapId, mem.IsExtreme);
+            }
+            else
+            {
+                RevertTrackedFields(setting, InjectedSettingField.MatchMap);
             }
         }
 
-        private void ClearInjectedRoomFlags(RoomDefaultSetting setting)
+        // =====================================================================
+        // 4. 受追踪的注入与按所有权精确回滚
+        // =====================================================================
+
+        private void EnsureTrackedSettingInstance(RoomDefaultSetting setting)
         {
-            if (_cfg.RememberRoomDifficulty) SetFieldInitialized(setting, FieldRoomDifficultyInit, false);
-            if (_cfg.RememberRoomMap) SetFieldInitialized(setting, FieldRoomMapInit, false);
-            if (_cfg.RememberRoomThinkTime) SetFieldInitialized(setting, FieldRoomThinkTimeInit, false);
-            if (_cfg.RememberRoomGameSpeed) SetFieldInitialized(setting, FieldRoomGameSpeedInit, false);
-            if (_cfg.RememberRoomUpgrade) SetFieldInitialized(setting, FieldRoomUpgradeInit, false);
-            if (_cfg.RememberRoomLabel) SetFieldInitialized(setting, FieldRoomLabelInit, false);
-            if (_cfg.RememberRoomPassword) setting.UpdateRoomPassword(string.Empty);
+            if (setting == null) return;
+            if (!ReferenceEquals(_trackedSetting, setting))
+            {
+                _tracker.Reset();
+                _trackedSetting = setting;
+                _lastAppliedRoomMode = -1;
+            }
+        }
+
+        private void InjectRoomDifficulty(RoomDefaultSetting setting, int difficulty)
+        {
+            setting.UpdateRoomDifficulty(difficulty);
+            _tracker.MarkRoomDifficulty(difficulty);
+        }
+
+        private void InjectRoomMapId(RoomDefaultSetting setting, int mapId)
+        {
+            setting.UpdateRoomMapId(mapId);
+            _tracker.MarkRoomMapId(mapId);
+        }
+
+        private void InjectRoomThinkTime(RoomDefaultSetting setting, int index)
+        {
+            setting.UpdateRoomThinkTimeIndex(index);
+            _tracker.MarkRoomThinkTime(index);
+        }
+
+        private void InjectRoomGameSpeed(RoomDefaultSetting setting, int index)
+        {
+            setting.UpdateRoomGameSpeedIndex(index);
+            _tracker.MarkRoomGameSpeed(index);
+        }
+
+        private void InjectRoomUpgrade(RoomDefaultSetting setting, int index)
+        {
+            setting.UpdateRoomUpgradeIndex(index);
+            _tracker.MarkRoomUpgrade(index);
+        }
+
+        private void InjectRoomLabel(RoomDefaultSetting setting, int index)
+        {
+            setting.UpdateRoomLabelIndex(index);
+            _tracker.MarkRoomLabel(index);
+        }
+
+        private void InjectRoomPassword(RoomDefaultSetting setting, string password)
+        {
+            string value = password ?? string.Empty;
+            setting.UpdateRoomPassword(value);
+            _tracker.MarkRoomPassword(value);
+        }
+
+        private void InjectMatchDifficulty(RoomDefaultSetting setting, int difficulty)
+        {
+            setting.UpdateMatchDifficulty(difficulty);
+            _tracker.MarkMatchDifficulty(difficulty);
+        }
+
+        private void InjectMatchMap(RoomDefaultSetting setting, int mapId, bool isExtreme)
+        {
+            setting.UpdateMatchMap(mapId, isExtreme);
+            _tracker.MarkMatchMap(mapId, isExtreme);
+        }
+
+        private void InjectMatchGameMode(RoomDefaultSetting setting, int mode)
+        {
+            setting.UpdateMatchGameMode((MapModeType)mode);
+            _tracker.MarkMatchGameMode(mode);
+        }
+
+        private void RevertTrackedFields(RoomDefaultSetting setting, InjectedSettingField targetMask)
+        {
+            if (targetMask == InjectedSettingField.None || _tracker.ActiveMask == InjectedSettingField.None)
+            {
+                return;
+            }
+
+            if (setting == null)
+            {
+                if ((targetMask & InjectedSettingField.All) == InjectedSettingField.All)
+                {
+                    _tracker.Reset();
+                    _trackedSetting = null;
+                    _lastAppliedRoomMode = -1;
+                }
+                return;
+            }
+
+            if (!ReferenceEquals(_trackedSetting, setting))
+            {
+                // 登出重登或控制器重建导致 RoomDefaultSetting 换了新实例：直接清空旧实例追踪，不误碰新实例
+                _tracker.Reset();
+                _trackedSetting = setting;
+                _lastAppliedRoomMode = -1;
+                return;
+            }
+
+            if (_tracker.ConsumeShouldRevertInt(InjectedSettingField.RoomDifficulty, targetMask, setting.RoomDifficulty))
+            {
+                SetFieldInitialized(setting, FieldRoomDifficultyInit, false);
+                setting.RoomDifficulty = 0;
+            }
+
+            if (_tracker.ConsumeShouldRevertInt(InjectedSettingField.RoomMapId, targetMask, setting.RoomMapId))
+            {
+                SetFieldInitialized(setting, FieldRoomMapInit, false);
+                setting.RoomMapId = 0;
+            }
+
+            if (_tracker.ConsumeShouldRevertInt(InjectedSettingField.RoomThinkTime, targetMask, setting.RoomThinkTimeIndex))
+            {
+                SetFieldInitialized(setting, FieldRoomThinkTimeInit, false);
+                setting.RoomThinkTimeIndex = 0;
+            }
+
+            if (_tracker.ConsumeShouldRevertInt(InjectedSettingField.RoomGameSpeed, targetMask, setting.RoomGameSpeedIndex))
+            {
+                SetFieldInitialized(setting, FieldRoomGameSpeedInit, false);
+                setting.RoomGameSpeedIndex = 0;
+            }
+
+            if (_tracker.ConsumeShouldRevertInt(InjectedSettingField.RoomUpgrade, targetMask, setting.RoomUpgrade))
+            {
+                SetFieldInitialized(setting, FieldRoomUpgradeInit, false);
+                setting.RoomUpgrade = 0;
+            }
+
+            if (_tracker.ConsumeShouldRevertInt(InjectedSettingField.RoomLabel, targetMask, setting.RoomLabelIndex))
+            {
+                SetFieldInitialized(setting, FieldRoomLabelInit, false);
+                setting.RoomLabelIndex = 0;
+            }
+
+            if (_tracker.ConsumeShouldRevertPassword(targetMask, setting.RoomPassword))
+            {
+                setting.UpdateRoomPassword(string.Empty);
+            }
+
+            if (_tracker.ConsumeShouldRevertInt(InjectedSettingField.MatchDifficulty, targetMask, setting.MatchDifficulty))
+            {
+                SetFieldInitialized(setting, FieldMatchDifficultyInit, false);
+                setting.MatchDifficulty = 0;
+            }
+
+            if (_tracker.ConsumeShouldRevertMatchMap(targetMask, setting.MatchMapId, setting.MatchMapIsExtreme))
+            {
+                SetFieldInitialized(setting, FieldMatchMapInit, false);
+                setting.MatchMapId = 0;
+                setting.MatchMapIsExtreme = false;
+            }
+
+            if (_tracker.ConsumeShouldRevertInt(InjectedSettingField.MatchGameMode, targetMask, setting.MatchGameMode))
+            {
+                SetFieldInitialized(setting, FieldMatchGameModeInit, false);
+                setting.MatchGameMode = 0;
+            }
         }
 
         // =====================================================================
-        // 辅助方法（均带 hasInstance 防护，绝不误触发单例延迟构造）
+        // 5. 选框可编辑性与配置表能力校验 + 权威 Room 枚举映射
         // =====================================================================
 
-        private static bool IsPveMode(int mode)
+        private static bool IsSingleOrPracticeMode(int mode)
         {
-            MapModeType m = (MapModeType)mode;
-            return m == MapModeType.Pve
-                || m == MapModeType.CampaignPve
-                || m == MapModeType.PracticePve
-                || m == MapModeType.Pvenovice
-                || m == MapModeType.MutatorPve;
-        }
+            if (mode <= 0) return true;
 
-        private static bool IsFieldInitialized(RoomDefaultSetting setting, FieldInfo field)
-        {
-            if (setting == null || field == null) return false;
             try
             {
-                return field.GetValue(setting) is bool b && b;
+                return BattleConfig.IsPractice(mode) || BattleConfig.IsSingleGameModel(mode);
+            }
+            catch
+            {
+                return ModePolicy.IsSinglePlayerMode(mode);
+            }
+        }
+
+        private static bool IsMultiplayerPveMode(int mode)
+        {
+            if (IsSingleOrPracticeMode(mode)) return false;
+
+            // BattleConfig.IsPVE 在查不到配置表时会打 Debug.LogError 并返回 true，因此先确认配置项存在再调用
+            if (TryGetGameModeInfo(mode) != null)
+            {
+                try
+                {
+                    return BattleConfig.IsPVE(mode);
+                }
+                catch { }
+            }
+            return ModePolicy.IsMultiplayerPveMode(mode);
+        }
+
+        private static RoomSettingCapabilities EvaluateRoomCapabilities(int mode)
+        {
+            // 与 UICom_RoomSetting.RefreshData / TouchableStatus 1:1 对齐：只排除单人/练习并校验 RoomsettingDict 选框能力
+            if (mode <= 0 || IsSingleOrPracticeMode(mode))
+            {
+                return RoomSettingCapabilities.NonEditable;
+            }
+
+            ChoosingTimeLimitroomsettingConfigure roomCfg = TryGetRoomSettingConfig(mode);
+            if (roomCfg == null)
+            {
+                return RoomSettingCapabilities.NonEditable;
+            }
+
+            return new RoomSettingCapabilities
+            {
+                IsEditable = true,
+                HasMap = roomCfg.HasMap,
+                HasChoosingTime = roomCfg.HasChoosingTime,
+                HasGameSpeed = roomCfg.HasGameSpeed,
+                HasDifficulty = roomCfg.HasDifficulty,
+                HasUpgrade = roomCfg.HasUpgrade,
+                HasLabel = roomCfg.HasLabel != null && roomCfg.HasLabel.Count > 0,
+                HasPassword = true
+            };
+        }
+
+        private static bool IsSupportedMatchModeForRecord(int mode)
+        {
+            if (mode <= 0 || IsSingleOrPracticeMode(mode)) return false;
+
+            MatchData matchData = TryGetMatchData();
+            if (matchData != null)
+            {
+                try
+                {
+                    return (int)matchData.GetMatchMode((MapModeType)mode) != 0;
+                }
+                catch { }
+            }
+            return ModePolicy.IsSupportedMatchMode(mode);
+        }
+
+        private static bool IsEditablePvpMatchModeForApply(int mode)
+        {
+            if (!IsSupportedMatchModeForRecord(mode) || IsMultiplayerPveMode(mode)) return false;
+
+            // 与 MatchData.GetPVPGameMode 对齐：仅 PVP 匹配子模式校验 GameModeInfoConfigure.IsMatch 与有效期
+            GameModeInfoConfigure modeCfg = TryGetGameModeInfo(mode);
+            return modeCfg != null && modeCfg.IsMatch && IsModeInValidTime(modeCfg);
+        }
+
+        private static GameModeInfoConfigure TryGetGameModeInfo(int mode)
+        {
+            try
+            {
+                GameModeConfigure cfg = StaticConfigure.GameMode;
+                if (cfg != null && cfg.InfoDict != null && cfg.InfoDict.TryGetValue(mode, out GameModeInfoConfigure info))
+                {
+                    return info;
+                }
+            }
+            catch { }
+            return null;
+        }
+
+        private static ChoosingTimeLimitroomsettingConfigure TryGetRoomSettingConfig(int mode)
+        {
+            try
+            {
+                ChoosingTimeLimitConfigure cfg = StaticConfigure.ChoosingTimeLimit;
+                if (cfg != null && cfg.RoomsettingDict != null
+                    && cfg.RoomsettingDict.TryGetValue(mode, out ChoosingTimeLimitroomsettingConfigure roomCfg))
+                {
+                    return roomCfg;
+                }
+            }
+            catch { }
+            return null;
+        }
+
+        private static bool IsModeInValidTime(GameModeInfoConfigure modeCfg)
+        {
+            if (modeCfg == null) return false;
+            try
+            {
+                return TimeHelper.ValidityTime(modeCfg.BeginTime, modeCfg.EndTime);
             }
             catch
             {
                 return false;
             }
+        }
+
+        private static bool TryResolveThinkTimeIndex(int timePlan, out int index)
+        {
+            index = -1;
+            try
+            {
+                var infos = StaticConfigure.ChoosingTimeLimit?.Infos;
+                if (infos == null) return false;
+
+                for (int i = 0; i < infos.Count; i++)
+                {
+                    if ((int)infos[i].ChoosingTimeType == timePlan)
+                    {
+                        index = i;
+                        return true;
+                    }
+                }
+            }
+            catch { }
+            return false;
+        }
+
+        private static bool TryResolveGameSpeedIndex(int speedType, out int index)
+        {
+            index = -1;
+            try
+            {
+                var speeds = StaticConfigure.ChoosingTimeLimit?.Gamespeeds;
+                if (speeds == null) return false;
+
+                for (int i = 0; i < speeds.Count; i++)
+                {
+                    if ((int)speeds[i].GameSpeedType == speedType)
+                    {
+                        index = i;
+                        return true;
+                    }
+                }
+            }
+            catch { }
+            return false;
+        }
+
+        private static bool TryResolveUpgradeIndex(int mode, int upgradePlan, out int index)
+        {
+            index = -1;
+            try
+            {
+                GameModeInfoConfigure modeCfg = TryGetGameModeInfo(mode);
+                var dataDict = StaticConfigure.Upgrade?.DataDict;
+                if (modeCfg == null || modeCfg.Upgrade == null || dataDict == null) return false;
+
+                int validIdx = 0;
+                for (int i = 0; i < modeCfg.Upgrade.Count; i++)
+                {
+                    int upgradeId = modeCfg.Upgrade[i];
+                    if (!dataDict.TryGetValue(upgradeId, out UpgradeDataConfigure item) || item == null)
+                    {
+                        continue;
+                    }
+                    if (item.Id == upgradePlan)
+                    {
+                        index = validIdx;
+                        return true;
+                    }
+                    validIdx++;
+                }
+            }
+            catch { }
+            return false;
+        }
+
+        // =====================================================================
+        // 6. 辅助方法（均带 hasInstance 防护，绝不误触发单例延迟构造）
+        // =====================================================================
+
+        private static IBasePanel TryGetCurrentPanel()
+        {
+            if (!SimpleSingletonProvider<UIManager>.hasInstance) return null;
+            return SimpleSingletonProvider<UIManager>.inst?.currentPanel;
+        }
+
+        private static bool IsCurrentPanelRoomList()
+        {
+            return TryGetCurrentPanel() is RoomListPanel;
+        }
+
+        private static bool IsCurrentPanelMatchScope()
+        {
+            IBasePanel panel = TryGetCurrentPanel();
+            return panel is MatchEntrancePanel || panel is MatchPanel;
         }
 
         private static void SetFieldInitialized(RoomDefaultSetting setting, FieldInfo field, bool value)

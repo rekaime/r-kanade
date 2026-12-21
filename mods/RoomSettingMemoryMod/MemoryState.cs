@@ -65,6 +65,75 @@ namespace RoomSettingMemoryMod
         public bool HasLastMatchDifficulty;
         public int LastMatchDifficulty;
 
+        public bool PrunedStaleEntries { get; private set; }
+
+        public bool PruneSinglePlayerModes()
+        {
+            bool changed = false;
+
+            List<int> staleRoomKeys = null;
+            foreach (int mode in RoomModes.Keys)
+            {
+                if (mode <= 0 || ModePolicy.IsSinglePlayerMode(mode))
+                {
+                    if (staleRoomKeys == null) staleRoomKeys = new List<int>();
+                    staleRoomKeys.Add(mode);
+                }
+            }
+            if (staleRoomKeys != null)
+            {
+                for (int i = 0; i < staleRoomKeys.Count; i++)
+                {
+                    RoomModes.Remove(staleRoomKeys[i]);
+                }
+                if (RoomModes.Count == 0 && HasLastRoomDifficulty)
+                {
+                    HasLastRoomDifficulty = false;
+                    LastRoomDifficulty = 0;
+                }
+                changed = true;
+            }
+
+            List<int> staleMatchKeys = null;
+            foreach (int mode in MatchModes.Keys)
+            {
+                if (mode <= 0 || ModePolicy.IsSinglePlayerMode(mode))
+                {
+                    if (staleMatchKeys == null) staleMatchKeys = new List<int>();
+                    staleMatchKeys.Add(mode);
+                }
+            }
+            if (staleMatchKeys != null)
+            {
+                for (int i = 0; i < staleMatchKeys.Count; i++)
+                {
+                    MatchModes.Remove(staleMatchKeys[i]);
+                }
+                if (MatchModes.Count == 0 && HasLastMatchDifficulty)
+                {
+                    HasLastMatchDifficulty = false;
+                    LastMatchDifficulty = 0;
+                }
+                changed = true;
+            }
+
+            if (HasLastPveMatchMode && (LastPveMatchMode <= 0 || ModePolicy.IsSinglePlayerMode(LastPveMatchMode)))
+            {
+                HasLastPveMatchMode = false;
+                LastPveMatchMode = 0;
+                changed = true;
+            }
+
+            if (HasLastPvpMatchMode && (LastPvpMatchMode <= 0 || ModePolicy.IsSinglePlayerMode(LastPvpMatchMode)))
+            {
+                HasLastPvpMatchMode = false;
+                LastPvpMatchMode = 0;
+                changed = true;
+            }
+
+            return changed;
+        }
+
         public RoomModeMemory GetOrCreateRoomMode(int mode)
         {
             if (!RoomModes.TryGetValue(mode, out RoomModeMemory mem))
@@ -161,6 +230,8 @@ namespace RoomSettingMemoryMod
                         state.MatchModes[mode] = mem;
                     }
                 }
+
+                state.PrunedStaleEntries = state.PruneSinglePlayerModes();
             }
             catch (Exception ex)
             {
