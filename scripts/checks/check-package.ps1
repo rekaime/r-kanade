@@ -72,6 +72,9 @@ $za = [System.IO.Compression.ZipFile]::OpenRead($resolvedZip)
 try {
     foreach ($e in $za.Entries) {
         if ($e.FullName.EndsWith("/") -or $e.FullName.EndsWith("\")) { continue }
+        if ($e.FullName.Contains("\")) {
+            $errors.Add("包内条目包含非标准反斜杠路径分隔符：$($e.FullName)（请使用标准 '/'，避免 Linux/Android 解压异常）")
+        }
         $norm = $e.FullName -replace "\\", "/"
         $fileName = [System.IO.Path]::GetFileName($norm)
         $ext = [System.IO.Path]::GetExtension($fileName).ToLowerInvariant()

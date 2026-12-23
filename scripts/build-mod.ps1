@@ -76,7 +76,20 @@ $zipDir = Join-Path $repoRoot "dist"
 New-Item -ItemType Directory -Force -Path $zipDir | Out-Null
 $zipPath = Join-Path $zipDir "$ModId-$version.zip"
 if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
-Compress-Archive -Path $stageModDir -DestinationPath $zipPath -CompressionLevel Optimal
+Add-Type -AssemblyName System.IO.Compression
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$stageModFull = (Resolve-Path -LiteralPath $stageModDir).Path.TrimEnd('\', '/')
+$za = [System.IO.Compression.ZipFile]::Open($zipPath, [System.IO.Compression.ZipArchiveMode]::Create)
+try {
+    $stageFiles = @(Get-ChildItem -LiteralPath $stageModFull -Recurse -File | Sort-Object FullName)
+    foreach ($sf in $stageFiles) {
+        $rel = $sf.FullName.Substring($stageModFull.Length).TrimStart('\', '/') -replace "\\", "/"
+        $entryName = "$ModId/$rel"
+        [void][System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($za, $sf.FullName, $entryName, [System.IO.Compression.CompressionLevel]::Optimal)
+    }
+} finally {
+    $za.Dispose()
+}
 Write-Host "[OK] 已生成标准分发包：$zipPath"
 
 $pkgCheckScript = Join-Path $PSScriptRoot "checks\check-package.ps1"

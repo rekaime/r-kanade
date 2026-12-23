@@ -33,18 +33,19 @@ namespace FemmeSouleMoveMod
         private bool _hasLastPointer;
         private float _lastPointerX;
         private float _lastPointerY;
-        private float _rimIdleSec;
+        private bool _hasRimIdleStart;
+        private DateTime _rimIdleStartUtc;
         private bool _runtimeErrorLogged;
         private bool _assetFailedHalted;
         private bool _hostRetryExhausted;
         private int _hostRetryCount;
-        private float _hostRetryCooldownSec;
+        private DateTime _nextHostRetryUtc;
 
         public override string Name => "这是何物";
-        public override string Version => "1.1.0";
+        public override string Version => "1.1.1";
         public override string Author => "rekaime";
         public override string Description =>
-            "让梵熏儿沿着游戏视口边缘缓慢绕圈探头移动，圆角转向无缝贴边，完全不拦截鼠标操作。";
+            "一只喝酒的小妹妹觉得你的游戏界面布局空空就爬过来了。";
 
         public override void OnInitialize()
         {
@@ -132,9 +133,13 @@ namespace FemmeSouleMoveMod
 
                 if (!_renderer.IsReady)
                 {
-                    if (_hostRetryCooldownSec > 0f)
+                    DateTime nowUtc = DateTime.UtcNow;
+                    if (_nextHostRetryUtc > DateTime.MinValue && nowUtc < _nextHostRetryUtc)
                     {
-                        _hostRetryCooldownSec -= dt;
+                        if ((_nextHostRetryUtc - nowUtc).TotalSeconds > HostRetryIntervalSec + 1.0)
+                        {
+                            _nextHostRetryUtc = nowUtc.AddSeconds(HostRetryIntervalSec);
+                        }
                         return;
                     }
 
@@ -172,7 +177,8 @@ namespace FemmeSouleMoveMod
             _hasLastPointer = false;
             _lastPointerX = 0f;
             _lastPointerY = 0f;
-            _rimIdleSec = 0f;
+            _hasRimIdleStart = false;
+            _rimIdleStartUtc = DateTime.MinValue;
         }
 
         private void ResetRetryState()
@@ -181,7 +187,7 @@ namespace FemmeSouleMoveMod
             _assetFailedHalted = false;
             _hostRetryExhausted = false;
             _hostRetryCount = 0;
-            _hostRetryCooldownSec = 0f;
+            _nextHostRetryUtc = DateTime.MinValue;
             _renderer?.ResetFailureState();
         }
 
@@ -206,7 +212,7 @@ namespace FemmeSouleMoveMod
             if (status == EnsureReadyResult.Ready)
             {
                 _hostRetryCount = 0;
-                _hostRetryCooldownSec = 0f;
+                _nextHostRetryUtc = DateTime.MinValue;
                 return true;
             }
 
@@ -216,7 +222,7 @@ namespace FemmeSouleMoveMod
                 return false;
             }
 
-            _hostRetryCooldownSec = HostRetryIntervalSec;
+            _nextHostRetryUtc = DateTime.UtcNow.AddSeconds(HostRetryIntervalSec);
             if (countAsRetry)
             {
                 _hostRetryCount++;
@@ -321,19 +327,26 @@ namespace FemmeSouleMoveMod
 
                     if (!nearRim || moved)
                     {
-                        _rimIdleSec = 0f;
+                        _hasRimIdleStart = false;
                     }
                     else
                     {
-                        _rimIdleSec += dt;
+                        DateTime nowUtc = DateTime.UtcNow;
+                        if (!_hasRimIdleStart || nowUtc < _rimIdleStartUtc)
+                        {
+                            _hasRimIdleStart = true;
+                            _rimIdleStartUtc = nowUtc;
+                        }
                     }
 
-                    ignoreAsGhostCursor = nearRim && _rimIdleSec >= ViewportEdgeOrbit.PointerRimIdleTimeoutSec;
+                    ignoreAsGhostCursor = nearRim
+                        && _hasRimIdleStart
+                        && (DateTime.UtcNow - _rimIdleStartUtc).TotalSeconds >= ViewportEdgeOrbit.PointerRimIdleTimeoutSec;
                 }
                 else
                 {
                     _hasLastPointer = false;
-                    _rimIdleSec = 0f;
+                    _hasRimIdleStart = false;
                 }
 
                 if (!ignoreAsGhostCursor)
@@ -347,7 +360,7 @@ namespace FemmeSouleMoveMod
             else
             {
                 _hasLastPointer = false;
-                _rimIdleSec = 0f;
+                _hasRimIdleStart = false;
             }
 
             _dodgeIntensity = ViewportEdgeOrbit.StepDodgeIntensity(_dodgeIntensity, targetIntensity, dt);
