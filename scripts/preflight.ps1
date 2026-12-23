@@ -11,6 +11,7 @@ param(
     [string]$ModId,
     [string]$CoverPath = "",
     [switch]$CheckLogs,
+    [switch]$ResetConfig,
     [string]$GameDir = ""
 )
 
@@ -70,7 +71,36 @@ function Get-JsonValueKind {
     return "object"
 }
 
+function Try-GetLocalSdkVersion {
+    param([string]$RepoPath)
+    $sdkDll = Join-Path $RepoPath "refs\sdk\CesiumLoader.SDK.dll"
+    if (-not (Test-Path -LiteralPath $sdkDll)) { return $null }
+    try {
+        $vi = [System.Diagnostics.FileVersionInfo]::GetVersionInfo((Resolve-Path -LiteralPath $sdkDll).Path)
+        $m = [regex]::Match([string]$vi.ProductVersion, '^(\d+\.\d+\.\d+)')
+        if ($m.Success) { return $m.Groups[1].Value }
+        $m2 = [regex]::Match([string]$vi.FileVersion, '^(\d+\.\d+\.\d+)')
+        if ($m2.Success) { return $m2.Groups[1].Value }
+    } catch {}
+    return $null
+}
+
 Write-Host ("================ Preflight 发版体检：{0} ================" -f $ModId) -ForegroundColor Cyan
+
+if ($ResetConfig) {
+    Write-Host "[0/7] 按 -ResetConfig 清理旧 config.json 并重新编译同步默认值..." -ForegroundColor Cyan
+    $cfgToReset = Join-Path $modDir "config.json"
+    if (Test-Path -LiteralPath $cfgToReset) {
+        Remove-Item -LiteralPath $cfgToReset -Force
+    }
+    $csprojToReset = Join-Path $modDir ("{0}.csproj" -f $ModId)
+    & dotnet build $csprojToReset -c Release -v quiet --nologo
+    if ($LASTEXITCODE -ne 0) { throw "-ResetConfig 编译失败" }
+    $apcsmReset = Get-Command apcsm -ErrorAction SilentlyContinue
+    if ($null -eq $apcsmReset) { throw "-ResetConfig 需要安装 apcsm CLI" }
+    & apcsm sync $modDir
+    if ($LASTEXITCODE -ne 0) { throw "-ResetConfig 执行 apcsm sync 失败" }
+}
 
 # 1. 元数据与四处版本号一致性检查
 Write-Host "[1/7] 检查元数据与版本号一致性..." -ForegroundColor Cyan
@@ -128,6 +158,45 @@ if (Test-Path -LiteralPath $modReadmePath) {
     }
 }
 Write-Host ("  [OK] 版本一致：{0} v{1}（permissions={2}, sdk={3}）" -f $sidecar.name, $asmVer, $sidecar.permissions, $sidecar.sdkVersion) -ForegroundColor Green
+
+# 1b. 本机编译 SDK 基线与声明 SdkVersion 差距核对（不硬编码具体 API，通用防低版本声明越界）
+$localSdkVerStr = Try-GetLocalSdkVersion -RepoPath $repoRoot
+if (-not [string]::IsNullOrWhiteSpace($localSdkVerStr) -and -not [string]::IsNullOrWhiteSpace($sidecar.sdkVersion)) {
+    try {
+        $declVer = [Version]$sidecar.sdkVersion
+        $localVer = [Version]$localSdkVerStr
+        if ($declVer -lt $localVer) {
+            Write-Host ("  [INFO] 当前以本机 SDK {0} 编译、声明最低支持 {1}；若调用了 {1} 之后新增的 SDK API，请抬高 SdkVersion 以免旧加载器运行期失败。" -f $localSdkVerStr, $sidecar.sdkVersion) -ForegroundColor Cyan
+        }
+    } catch {}
+}
+
+# 1c. 源码 [ModConfigDefaults] SetDefault 键集合与 config.json 一致性核对（防改完代码忘同步或残留旧键）
+$curCfgCheckPath = Join-Path $modDir "config.json"
+$allModCodeForCfg = (Get-ChildItem -LiteralPath $modDir -Filter "*.cs" -File | ForEach-Object { Strip-CSharpComments (Get-Content -LiteralPath $_.FullName -Raw -Encoding UTF8) }) -join "`n"
+if ($allModCodeForCfg -match "\[\s*ModConfigDefaults\s*\]") {
+    $codeDefaultKeys = New-Object System.Collections.Generic.HashSet[string]([System.StringComparer]::Ordinal)
+    foreach ($km in [regex]::Matches($allModCodeForCfg, '\bSetDefault\s*\(\s*"([^"]+)"')) {
+        [void]$codeDefaultKeys.Add($km.Groups[1].Value)
+    }
+    if ($codeDefaultKeys.Count -gt 0 -and (Test-Path -LiteralPath $curCfgCheckPath)) {
+        try {
+            $jsonCfgObj = Get-Content -LiteralPath $curCfgCheckPath -Raw -Encoding UTF8 | ConvertFrom-Json
+            $jsonKeys = New-Object System.Collections.Generic.HashSet[string]([System.StringComparer]::Ordinal)
+            foreach ($p in $jsonCfgObj.PSObject.Properties) {
+                if ($p.Name -ne "_comments") { [void]$jsonKeys.Add($p.Name) }
+            }
+            $missingInJson = @($codeDefaultKeys | Where-Object { -not $jsonKeys.Contains($_) } | Sort-Object)
+            $extraInJson = @($jsonKeys | Where-Object { -not $codeDefaultKeys.Contains($_) } | Sort-Object)
+            if ($missingInJson.Count -gt 0) {
+                $warnings.Add("源码 SetDefault 声明了但 config.json 缺失配置键：$($missingInJson -join ', ')（请运行 apcsm sync mods\$ModId）。")
+            }
+            if ($extraInJson.Count -gt 0) {
+                $warnings.Add("config.json 存在源码 SetDefault 未声明的冗余旧键：$($extraInJson -join ', ')（可用 -ResetConfig 重建干净默认配置）。")
+            }
+        } catch {}
+    }
+}
 
 # 2. 与上一版本（git HEAD）的配置、权限及 SDK 兼容性速览
 Write-Host "[2/7] 检查与上一版本（git HEAD）兼容性..." -ForegroundColor Cyan

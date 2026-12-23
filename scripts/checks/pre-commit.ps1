@@ -165,9 +165,58 @@ foreach ($rel in $stagedFiles) {
     }
 }
 
-# 3. 针对本次涉及的模组：检查 AssemblyInfo.cs <-> sidecar 一致性 + 权限与代码行为一致性
-$externalNetPattern = "\b(UnityWebRequest|HttpClient|WebClient|HttpWebRequest|TcpClient|UdpClient|ClientWebSocket|System\.Net\.Sockets)\b"
-$outgoingRpcPattern = "\b(Request[A-Za-z0-9_]+C2S|Send[A-Za-z0-9_]+C2S)\b"
+# 3. 针对本次涉及的模组：检查 AssemblyInfo.cs <-> sidecar 一致性 + 统一能力-权限矩阵一致性
+$capabilityMatrix = @(
+    @{
+        Name          = "Network"
+        Bit           = 512
+        Severity      = "Error"
+        Bidirectional = $true
+        Pattern       = "\b(UnityWebRequest|HttpClient|WebClient|HttpWebRequest|TcpClient|UdpClient|ClientWebSocket|System\.Net\.Sockets)\b"
+        MissingMsg    = "源码存在外部网络调用，但未在 AssemblyInfo.cs 声明 ModPermission.Network（同时需在 README 中披露目标域名与开关）。"
+        UnusedMsg     = "AssemblyInfo.cs 声明了 ModPermission.Network，但源码中未发现任何外部网络调用（游戏原生 RPC 请改用 ModPermission.GameActions）。"
+    },
+    @{
+        Name          = "GameActions"
+        Bit           = 2
+        Severity      = "Error"
+        Bidirectional = $false
+        Pattern       = "\b(Request[A-Za-z0-9_]+C2S|Send[A-Za-z0-9_]+C2S)\b"
+        MissingMsg    = "源码调用了游戏上行 RPC（{0}），但未在 AssemblyInfo.cs 声明 ModPermission.GameActions。"
+    },
+    @{
+        Name          = "SpeedHack"
+        Bit           = 4
+        Severity      = "Error"
+        Bidirectional = $false
+        Pattern       = "\bSpeedHack\.SetSpeed\s*\(|\bTime\.timeScale\s*="
+        MissingMsg    = "源码存在变速写入（{0}），但未在 AssemblyInfo.cs 声明 ModPermission.SpeedHack。"
+    },
+    @{
+        Name          = "Input"
+        Bit           = 64
+        Severity      = "Warn"
+        Bidirectional = $false
+        Pattern       = "\bInputService\.|\bUnityEngine\.Input\b|`"UnityEngine\.Input`""
+        MissingMsg    = "源码引用了输入接口（{0}），建议核对是否应在 AssemblyInfo.cs 补充普通权限 ModPermission.Input。"
+    },
+    @{
+        Name          = "FileWrite"
+        Bit           = 8
+        Severity      = "Warn"
+        Bidirectional = $false
+        Pattern       = "\b(File|SdkFile)\.(WriteAllText|WriteAllBytes|WriteAllLines|AppendAllText|Delete)\s*\("
+        MissingMsg    = "源码存在本地文件写删调用（{0}），建议核对是否应在 AssemblyInfo.cs 声明 ModPermission.FileWrite。"
+    },
+    @{
+        Name          = "Camera"
+        Bit           = 32
+        Severity      = "Warn"
+        Bidirectional = $false
+        Pattern       = "\b(CameraService|FreeCamera)\."
+        MissingMsg    = "源码引用了相机控制服务（{0}），建议核对是否应在 AssemblyInfo.cs 声明 ModPermission.Camera。"
+    }
+)
 
 foreach ($modId in $touchedMods) {
     $modDir = Join-Path $repoRoot ("mods\{0}" -f $modId)
@@ -248,24 +297,24 @@ foreach ($modId in $touchedMods) {
         }
     }
 
-    # 3b. 权限位与源码行为一致性（拦截 Network 误标/漏标 与 上行 C2S RPC 漏标 GameActions）
+    # 3b. 统一能力-权限矩阵核对（高确定性 Error 阻断，中确定性 Warn 提醒）
     $csFiles = @(Get-ChildItem -LiteralPath $modDir -Filter "*.cs" -File | Where-Object { $_.Name -ne "AssemblyInfo.cs" })
     $allCode = ($csFiles | ForEach-Object { Strip-CSharpComments -Code (Get-Content -LiteralPath $_.FullName -Raw -Encoding UTF8) }) -join "`n"
 
-    $declaresNetwork = ($asmPermMask -band 512) -ne 0
-    $declaresGameActions = ($asmPermMask -band 2) -ne 0
-    $hasExternalNet = $allCode -match $externalNetPattern
-    $outgoingRpcMatches = @([regex]::Matches($allCode, $outgoingRpcPattern) | ForEach-Object { $_.Value } | Sort-Object -Unique)
-    $hasOutgoingRpc = $outgoingRpcMatches.Count -gt 0
+    foreach ($cap in $capabilityMatrix) {
+        $declared = ($asmPermMask -band [int]$cap.Bit) -ne 0
+        $hits = @([regex]::Matches($allCode, $cap.Pattern) | ForEach-Object { $_.Value } | Sort-Object -Unique)
+        $detected = $hits.Count -gt 0
 
-    if ($hasExternalNet -and -not $declaresNetwork) {
-        $errors.Add("[mods/$modId] 源码存在外部网络调用，但未在 AssemblyInfo.cs 声明 ModPermission.Network（同时需在 README 中披露目标域名与开关）。")
-    }
-    if ($declaresNetwork -and -not $hasExternalNet) {
-        $errors.Add("[mods/$modId] AssemblyInfo.cs 声明了 ModPermission.Network，但源码中未发现任何外部网络调用（游戏原生 RPC 请改用 ModPermission.GameActions）。")
-    }
-    if ($hasOutgoingRpc -and -not $declaresGameActions) {
-        $errors.Add("[mods/$modId] 源码调用了游戏上行 RPC（$($outgoingRpcMatches -join ', ')），但未在 AssemblyInfo.cs 声明 ModPermission.GameActions。")
+        if ($detected -and -not $declared) {
+            $detail = ($hits | Select-Object -First 4) -join ", "
+            $msg = "[mods/$modId] " + ($cap.MissingMsg -f $detail)
+            if ($cap.Severity -eq "Error") { $errors.Add($msg) } else { $warnings.Add($msg) }
+        }
+        if ($cap.Bidirectional -and $declared -and -not $detected) {
+            $msg = "[mods/$modId] " + $cap.UnusedMsg
+            if ($cap.Severity -eq "Error") { $errors.Add($msg) } else { $warnings.Add($msg) }
+        }
     }
 
     $sensitive = @($permFlags | Where-Object { @("Network", "FileSystem", "SpeedHack", "InterceptOutgoingRpc") -contains $_ })

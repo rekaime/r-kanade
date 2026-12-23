@@ -41,7 +41,7 @@
 本仓库为游戏热更模组项目，游戏运行时交互高度依赖 Unity / IL2CPP 环境，堆砌大量 mock 单元测试收益极低且维护成本高：
 
 - **默认不要求新增自动化测试**：纯事件胶水、UI 字段读取、配置声明等代码**禁止**为了凑覆盖率编写 mock 单测，也**禁止**为了可测性对生产代码做无意义的接口拆分或过度重构。
-- **仅允许针对以下 3 类高价值纯逻辑关键链路编写轻量测试**（零 Unity 依赖）：
+- **仅允许针对以下 3 类高价值纯逻辑关键链路编写轻量测试**（零 Unity 依赖，按模组独立存放于 `scripts/tests/<ModId>.ps1`，由 `scripts/test-logic.ps1` 自动发现执行）：
   1. 直接决定是否闪退、死循环、跨场景串值或资产误操作的状态机边界（如作用域隔离与所有权回滚、重连至多触发一次、非法难度降级）；
   2. 跨版本持久化序列化与异常恢复（如 64 位 ID 序列化、损坏 JSON 容错、旧脏键清洗、跨账号隔离）；
   3. 复杂纯计算/策略决策内核（如目标分组、路径/出牌求解器）。
@@ -56,20 +56,16 @@
 
 ---
 
-## 6. 开发脚手架、发版体检与提交门禁
+## 6. 开发脚手架、发版工作流与提交门禁
 
-- **唯一真源与版本四处一致**：版本号、名称、权限与平台以 `mods/<ModId>/AssemblyInfo.cs` 为准，且须与 `<ModId>.csproj`（`<Version>`）、`ModEntry.Version`、`<ModId>.json` 保持完全一致；改动后运行 `apcsm sync mods\<ModId>` 同步 sidecar 与 `config.json`。
-- **发版前玩家文案先审后落**（仅在准备正式发版 / 投稿 Forge 时触发，本地调试期不打扰；面向玩家说人话、简短自然，避免堆砌底层 RPC / 类名等工程术语）：
-  - **纯 Bugfix 小版**（无新功能、无配置变动）：先出 2~4 行 Forge 版本更新说明交由作者审改，确认后再发版。
-  - **功能更新版**（新增功能或改动配置）：先出 Forge 版本更新说明 + 变动配置项展示名清单（`ConfigDoc.Of` → `config.json`），并将 `README.md` 更新草稿直接写入文件供作者审改，确认后再 `apcsm sync` / 打包 / 投稿。
-  - **新 Mod 首发**：先出模组名与一句话简介（落盘 `AssemblyInfo.cs`、`ModEntry.Description` 与 Forge 简介）+ 全部配置展示名清单 + Forge 首发说明，并将 `README.md` 草稿直接写入 `mods/<ModId>/README.md` 供作者审改，确认后再同步落盘与投稿。
-- **Forge 网页投稿登录提示**：向 Forge 工坊（`https://forge.hiynet.com/submit`）投稿时若页面显示未登录，可先尝试点击右上角「登录」→「GitHub」以复用浏览器既有 GitHub 登录态；若仍需账号密码/二次验证再暂停交由用户手动完成（严禁在仓库保存任何登录态、Cookie 或 Token）。
+- **唯一真源与版本四处一致**：版本号、名称、权限与平台以 `mods/<ModId>/AssemblyInfo.cs` 为准，且须与 `<ModId>.csproj`（`<Version>`）、`ModEntry.Version`、`<ModId>.json` 保持完全一致；改动后运行 `apcsm sync mods\<ModId>` 同步 sidecar 与 `config.json`（修改既有默认值时可用 `preflight.ps1 -ResetConfig` 重建）。
+- **发版与 Forge 投稿流程（按需读取）**：正式发版、玩家文案分级审改、Forge 网页投稿（含 GitHub 登录态复用、查上一版审核意见、保护线上既有简介不覆盖）与代理排障，详见 [docs/RELEASE-WORKFLOW.md](docs/RELEASE-WORKFLOW.md)。
 - **高频快捷命令**：
   - 核验游戏 Runtime IL / 调用点：`.\scripts\inspect-runtime.ps1 -Type <类型> [-Method <方法>]` / `-Callers <成员>`
-  - 新建模组骨架：`.\scripts\new-mod.ps1 -ModId <ModId> -Name "<中文名>"`
-  - 纯逻辑关键链路回归：`.\scripts\test-logic.ps1`
-  - 发版/投稿前一键体检：`.\scripts\preflight.ps1 -ModId <ModId> [-CoverPath <封面图>] [-CheckLogs]`
+  - 新建模组骨架（自动对齐本机 `refs/sdk` 基线）：`.\scripts\new-mod.ps1 -ModId <ModId> -Name "<中文名>"`
+  - 纯逻辑关键链路回归：`.\scripts\test-logic.ps1 [-Mods <ModId>]`
+  - 发版/投稿前一键体检：`.\scripts\preflight.ps1 -ModId <ModId> [-ResetConfig] [-CoverPath <封面图>] [-CheckLogs]`
 - **Git Hooks 门禁（首次克隆或换机执行一次 `.\scripts\setup-hooks.ps1`）**：
-  - `pre-commit`（< 2 秒）：仅扫暂存区，负责隐私/路径/凭据阻断、禁入二进制拦截、四处版本号一致性、`Network`/`GameActions` 权限与源码一致性、sidecar 同步校验、`.csproj` `<Private>false</Private>`、`PopulateDefaults` 漏调 `SaveIfDirty()` 提醒及高危模式/高分图片提示。
-  - `pre-push`（仅针对本次推送涉及的模组）：自动执行 `build-mod.ps1` + `apcsm check` + `apcsm verify`。
+  - `pre-commit`（< 2 秒）：仅扫暂存区，负责隐私/路径/凭据阻断、禁入二进制拦截、四处版本号一致性、统一能力-权限矩阵核对（`Network`/`GameActions`/`SpeedHack` 阻断，`Input`/`FileWrite`/`Camera` 提醒）、sidecar 同步校验、`.csproj` `<Private>false</Private>`、`PopulateDefaults` 漏调 `SaveIfDirty()` 提醒及高危模式/高分图片提示。
+  - `pre-push`（仅针对本次推送涉及的模组；改全局构建脚本时仅检提交树内已入库模组）：自动执行 `build-mod.ps1`（含标准 `/` ZIP 打包与 `check-package.ps1`）+ `apcsm check` + `apcsm verify`。
   - 遇到钩子拦截须排查根因，禁止使用 `--no-verify` 绕过。

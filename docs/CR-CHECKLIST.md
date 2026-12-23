@@ -70,7 +70,19 @@
 
 ---
 
-## 四、已知宿主引擎高频坑索引（IL 实锤）
+## 四、5 条通用防御性开发标准（跨模组能力域）
+
+凡涉及以下能力域的代码，审查时统一按通用机制核对（不靠单点特判打补丁）：
+
+1. **时钟源标准**：明确区分「游戏逻辑时间（`Time.deltaTime`）」「视觉动画时间（`Time.unscaledDeltaTime`，注意会被加载器原生变速缩放）」与「现实挂钟时间（`DateTime.UtcNow`）」。凡重试冷却、超时熔断、节流窗口等保护性计时器，一律使用 `DateTime.UtcNow` 并处理系统时钟回拨。
+2. **原生资源所有权标准**：凡 Mod 自建的 Unity / FairyGUI 原生对象（`Texture2D`、`NTexture`、`GameObject`、`Canvas`、`Material`、`AudioClip`），必须明确归属并在 `Dispose()`、`OnUnload()` 或关闭 `enabled` 时先解绑渲染引用再显式销毁底层原生句柄，禁止轻信包装类默认 `Unload()`。
+3. **输入与帧序标准**：区分 `Update` 与 `LateUpdate` 时序差异，不用滞后刷新的 UI 缓存字段做实时输入门控；跨 Windows / Android 必须同时收敛窗口失焦、多屏出界与系统手势中断导致的残留状态。
+4. **高频异常熔断标准**：`OnUpdate()`、事件回调与轮询路径中的外部/反射调用禁止裸 `catch` 静默每帧重抛，必须具备「单次告警 + 熔断或退避上限 + 热重载复位」。
+5. **配置边界容错标准**：全部数值与路径类配置项在加载边界完成一次性归一化与钳位（拦截 `NaN`/`Infinity`/越界/非法路径字符并回退各字段默认值），不把未清洗输入带入业务或几何计算。
+
+---
+
+## 五、已知宿主引擎高频坑索引（IL 实锤）
 
 | 宿主机制 / API | 真实行为（实踩坑） | 正确做法 |
 | --- | --- | --- |
@@ -81,11 +93,15 @@
 | `RoomDefaultSetting.GetRoomDifficultyIndex` | 不校验难度解锁态，`UpdateDifficultyContent` 会把未解锁难度一并放进列表 | 自定义房注入难度前校验 `RoomLogic.IsVailDifficulty(difficulty)` |
 | FairyGUI 游戏贴图加载 | 裸 `new GLoader()` 加载游戏 Addressables 贴图会渲染空白 | 游戏贴图用 `UIObjectFactory.NewObject(ObjectType.Loader)` / `UI.TextureLoader`；自有 `NTexture` 销毁前置空 `texture = null` |
 | FairyGUI TMP 字体描边 | 原地加大 TMP SDF `stroke` 易糊字且污染池化控件 | 独立挂载 `GTextField` 或先 `CopyFrom` 并控制描边宽 |
+| `CesiumLoader` 原生变速（SpeedHack） | 底层挂钩单调时钟，开启变速时会**同步放大 `Time.unscaledDeltaTime`** | 重试冷却、静置超时、防风暴节流一律改用 `DateTime.UtcNow` 并防时钟回拨 |
+| `AssetGateway.CreateNTexture` | 返回的 `NTexture` 默认 `DestroyMethod.None`，`Dispose()/Unload()` 不销毁底层 `Texture2D`；高版本重载受 `SdkVersion` 约束 | 卸载前保存 `nativeTexture` 引用，先解绑再 `Dispose()` + `UnityEngine.Object.Destroy(nativeTex)`；确认 `SdkVersion` 覆盖所调重载 |
+| `WidgetService.Canvas` | 默认同时挂载 `CanvasScaler(ScaleWithScreenSize, 1920×1080)` 与 `GraphicRaycaster` | 纯穿透浮层应销毁 `GraphicRaycaster`，且严禁将物理 `Screen.width/height` 混入缩放 Canvas 坐标 |
+| `FairyGUI.Stage` 指针状态 | `UpdateTouchPosition` 遇左/下负坐标直接 `ret` 冻结旧点；`Stage._touchCount` 直到 `LateUpdate` 才刷新且手势中断可泄漏卡死；`Stage.get_inst()` 判空会懒创建舞台 | 桌面优先读 `UnityEngine.Input.mousePosition`、触屏优先读 `Input.touchCount`（仅反射失败时降级 Stage）；访问前先反射读 `Stage._inst` 判空 |
 | `CesiumLoader.Bootstrap` 加载方式 | `File.ReadAllBytes` 载入内存不锁文件；运行中禁用/删除 Mod 须重启游戏才卸载 | 模组内热重载 `enabled=false` 做到即时回滚停用，并在 README 提示卸载需重启 |
 
 ---
 
-## 五、标准 CR 输出模板（保持高信噪比）
+## 六、标准 CR 输出模板（保持高信噪比）
 
 独立 CR 完成后按以下 5 块输出，不写无增量铺垫：
 

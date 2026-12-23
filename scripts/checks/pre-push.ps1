@@ -28,7 +28,25 @@ function Get-AllModIds {
     } | ForEach-Object { $_.Name })
 }
 
+function Get-CommittedModIds {
+    param([string]$CommitRef)
+    $list = New-Object System.Collections.Generic.HashSet[string]([System.StringComparer]::OrdinalIgnoreCase)
+    if ([string]::IsNullOrWhiteSpace($CommitRef)) { return @() }
+    $treeEntries = @(& $git -c core.quotepath=false ls-tree -r --name-only $CommitRef -- mods 2>$null)
+    if ($LASTEXITCODE -ne 0) { return @() }
+    foreach ($entry in $treeEntries) {
+        $norm = $entry -replace "\\", "/"
+        if ($norm -match "^mods/([^/]+)/([^/]+)\.csproj$" -and $Matches[1] -eq $Matches[2]) {
+            if (Test-Path -LiteralPath (Join-Path $modsRoot ("{0}\{0}.csproj" -f $Matches[1]))) {
+                [void]$list.Add($Matches[1])
+            }
+        }
+    }
+    return @($list)
+}
+
 $targetMods = New-Object System.Collections.Generic.HashSet[string]([System.StringComparer]::OrdinalIgnoreCase)
+$pushedRefs = New-Object System.Collections.Generic.List[string]
 $zeroSha = "0000000000000000000000000000000000000000"
 
 if ($All) {
@@ -51,6 +69,7 @@ if ($All) {
         $localSha = $parts[1]
         $remoteSha = $parts[3]
         if ($localSha -eq $zeroSha) { continue } # 删除分支/标签，跳过
+        $pushedRefs.Add($localSha)
 
         $files = @()
         if ($remoteSha -eq $zeroSha) {
@@ -88,7 +107,18 @@ if ($All) {
     }
 
     if ($globalBuildTouched) {
-        foreach ($id in (Get-AllModIds)) { [void]$targetMods.Add($id) }
+        # 仅检查本次推送提交树中已入库的模组，避免本地未跟踪的草稿模组干扰基建推送
+        if ($pushedRefs.Count -gt 0) {
+            foreach ($refSha in $pushedRefs) {
+                foreach ($id in (Get-CommittedModIds -CommitRef $refSha)) {
+                    [void]$targetMods.Add($id)
+                }
+            }
+        } else {
+            foreach ($id in (Get-CommittedModIds -CommitRef "HEAD")) {
+                [void]$targetMods.Add($id)
+            }
+        }
     }
 }
 

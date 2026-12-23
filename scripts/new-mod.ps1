@@ -16,7 +16,7 @@ param(
     [string]$Description = "请补充面向玩家的一句话模组简介。",
     [string]$Author = "rekaime",
     [string]$Permissions = "ModPermission.ReadGameState",
-    [string]$SdkVersion = "4.4.0",
+    [string]$SdkVersion = "",
     [string]$RepoRoot = "",
     [switch]$SkipSync
 )
@@ -27,6 +27,23 @@ $OutputEncoding = [System.Text.Encoding]::UTF8
 
 if ([string]::IsNullOrWhiteSpace($RepoRoot)) {
     $RepoRoot = Split-Path -Parent $PSScriptRoot
+}
+
+if ([string]::IsNullOrWhiteSpace($SdkVersion)) {
+    $SdkVersion = "4.4.0"
+    $sdkDll = Join-Path $RepoRoot "refs\sdk\CesiumLoader.SDK.dll"
+    if (Test-Path -LiteralPath $sdkDll) {
+        try {
+            $vi = [System.Diagnostics.FileVersionInfo]::GetVersionInfo((Resolve-Path -LiteralPath $sdkDll).Path)
+            $pvMatch = [regex]::Match([string]$vi.ProductVersion, '^(\d+\.\d+\.\d+)')
+            if ($pvMatch.Success) {
+                $SdkVersion = $pvMatch.Groups[1].Value
+            } elseif (-not [string]::IsNullOrWhiteSpace($vi.FileVersion)) {
+                $fvMatch = [regex]::Match([string]$vi.FileVersion, '^(\d+\.\d+\.\d+)')
+                if ($fvMatch.Success) { $SdkVersion = $fvMatch.Groups[1].Value }
+            }
+        } catch {}
+    }
 }
 
 $modDir = Join-Path $RepoRoot ("mods\{0}" -f $ModId)
