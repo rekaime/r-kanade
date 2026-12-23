@@ -31,17 +31,17 @@ namespace PveSelectEnhanceMod
     }
 
     /// <summary>
-    /// PVE 对局选择增强 v1.0.0（怪物选框原地折叠 + 扇形叠影类别卡 + 独立左侧固定返回按钮）：
+    /// PVE 对局选择增强 v1.0.3（怪物选框原地折叠 + 扇形叠影类别卡 + 左上角绝对定位返回动画）：
     /// 1) 怪物贴图克隆与左倾 15° 小怪均使用游戏原生 UI.TextureLoader（Addressables 加载链），返回箭头使用独立基础 GLoader 并在销毁前显式解绑共享纹理；
     /// 2) 仅对 CharacterType.Monster 按 HeroId 折叠，非怪物条目（如友方角色）永不误折叠，观战/回放模式自动放行；
-    /// 3) UI 切换全链路内置异常捕获与即时回滚还原 nativeList，绝不因异常导致选怪框留空卡死；
-    /// 4) 订阅游戏 Core.Scene.SceneManager.currentType 实时感知战斗场景切换（解决预加载/启动重连时序差，同时保持大厅零轮询开销），并缓存窗口实例消除局内空闲每帧反射。
+    /// 3) 不干预二级 DisplayList 的宽高、边距、对齐与原版滚动箭头，彻底沿用游戏原生居中与拖拽滚动；返回按钮以 absolute 定位在选框左上外沿并带向左上旋转缩放弹出动画；
+    /// 4) 订阅游戏 Core.Scene.SceneManager.currentType 实时感知战斗场景切换（大厅零轮询开销），并缓存窗口实例消除局内空闲每帧反射。
     /// </summary>
     public sealed class PveSelectEnhanceController : ModBase
     {
         private const string ModId = "PveSelectEnhanceMod";
-        private const float MinBackGap = 10f;
-        private const float FallbackOutlineWidth = 0.25f;
+        private const float BackIconTargetScale = 0.64f;
+        private const float BackIconTargetRotation = -15f;
         private const float ResizeEpsilon = 0.5f;
 
         private const BindingFlags PrivateInstance = BindingFlags.NonPublic | BindingFlags.Instance;
@@ -53,25 +53,25 @@ namespace PveSelectEnhanceMod
             typeof(BattleSelectMonsterWindow).GetMethod("onScrollItem", PrivateInstance);
 
         public override string Name => "PVE 对局选择增强";
-        public override string Version => "1.0.1";
+        public override string Version => "1.1.0";
         public override string Author => "rekaime";
         public override string Description =>
             "突击门、EX 技能、效果牌等触发怪物选框时按怪物种类原地折叠；同类多只怪以扇形叠影与自定义颜色展示，单只怪不折叠。";
 
         private sealed class TitleStyleSnapshot
         {
+            public TextFormat NativeFormat;
             public Color Color;
             public float Stroke;
             public Color StrokeColor;
-            public Color FormatColor;
-            public float FormatOutline;
-            public Color FormatOutlineColor;
+            public int Size;
             public bool UsesNameTemplate;
         }
 
         private sealed class CategoryCardHandle
         {
             public UIButton_MonsterItem Card;
+            public GTextField CustomTitleField;
             public TitleStyleSnapshot NativeTitleStyle;
         }
 
@@ -101,9 +101,6 @@ namespace PveSelectEnhanceMod
             public float BaseListY;
             public float BaseListWidth;
             public float BaseListHeight;
-            public float BaseColumnGap;
-            public bool HasOrigLeftArrowX;
-            public float OrigLeftArrowX;
             public int? CurrentCategoryHeroId;
             public float SavedOverviewScrollX;
             public bool IsInOverview => !CurrentCategoryHeroId.HasValue;
@@ -118,6 +115,11 @@ namespace PveSelectEnhanceMod
 
         private Core.Scene.SceneManager _subscribedSceneManager;
         private BattleSelectMonsterWindow _hookedWindow;
+        private BattleSelectMonsterWindow _activeWindow;
+        private UIBattleSelectMonsterWindow _activeView;
+        private GList _activeNativeList;
+        private List<BoardClickSelector.CandidateItem> _activeCandidates;
+        private BoardClickSelector _boardSelector;
         private ListItemRenderer _lastSeenRenderer;
         private ActiveSession _session;
         private NTexture _backArrowTexture;
@@ -139,6 +141,7 @@ namespace PveSelectEnhanceMod
             GroupConfig.PopulateDefaults(Config);
             _cfg.LoadFrom(Config);
             _updateErrorLogged = false;
+            _boardSelector = new BoardClickSelector(Log, OnBoardCandidateClicked, () => ReadSelectedPlayerIds(_activeWindow));
 
             bool subscribed = EnsureSceneTypeSubscribed();
             if (!subscribed)
@@ -148,12 +151,16 @@ namespace PveSelectEnhanceMod
             Context?.RegisterCleanup(UnsubscribeSceneType);
 
             Log.Info(string.Format(
-                "PVE 对局选择增强 v{0} 已就绪（enabled={1}，阈值={2}，描边色={3}，字色={4}，场景订阅={5}）。",
+                "PVE 对局选择增强 v{0} 已就绪（enabled={1}，怪物折叠={2}[阈值={3}，描边色={4}，字色={5}]，棋盘点选={6}[仅隐藏态={7}，点选自动弹回={8}]，场景订阅={9}）。",
                 Version,
                 _cfg.Enabled,
+                _cfg.EnableMonsterGrouping,
                 _cfg.EffectiveThreshold,
                 _cfg.HasCustomStrokeColor ? _cfg.EffectiveStrokeColorHex : "游戏默认",
                 _cfg.HasCustomNameColor ? _cfg.EffectiveNameColorHex : "游戏默认",
+                _cfg.EnableBoardClickSelect,
+                _cfg.BoardSelectOnlyWhenHidden,
+                _cfg.BoardSelectAutoShowWindow,
                 subscribed));
         }
 
@@ -169,6 +176,32 @@ namespace PveSelectEnhanceMod
                     {
                         CleanupSession(restoreOriginalToNativeList: true);
                         Log.Info("配置已关闭模组，当前选择列表已立即恢复为原版平铺视图。");
+                    }
+                    CleanupBoardSelector();
+                    return;
+                }
+
+                // 棋盘点选子开关热重载
+                if (!_cfg.EnableBoardClickSelect)
+                {
+                    _boardSelector?.Detach();
+                }
+                else if (_boardSelector != null && !_boardSelector.HasSession &&
+                         _activeWindow != null && !_activeWindow.isDisposed && _activeWindow.isShowing &&
+                         _activeView != null && _activeCandidates != null && _activeCandidates.Count > 0)
+                {
+                    _boardSelector.Attach(_activeWindow, _activeView, _activeCandidates, _activeCandidates[0].Button, _cfg.BoardSelectOnlyWhenHidden);
+                }
+
+                // 怪物折叠子开关热重载
+                if (!_cfg.EnableMonsterGrouping)
+                {
+                    if (_session != null)
+                    {
+                        ListItemRenderer keepRenderer = _session.SourceRenderer;
+                        CleanupSession(restoreOriginalToNativeList: true);
+                        _lastSeenRenderer = keepRenderer;
+                        Log.Info("已关闭「怪物折叠」子开关，当前选择列表已即时恢复原版平铺。");
                     }
                     return;
                 }
@@ -189,7 +222,7 @@ namespace PveSelectEnhanceMod
                 }
                 else
                 {
-                    // 若当前弹窗正以未折叠态显示，且用户把阈值调低，清空缓存以在下一帧即时重算
+                    // 若当前弹窗正以未折叠态显示，且用户刚开启折叠或把阈值调低，清空缓存以在下一帧即时重算
                     _lastSeenRenderer = null;
                 }
             }
@@ -206,6 +239,8 @@ namespace PveSelectEnhanceMod
             if (mode == LoadSceneMode.Single)
             {
                 CleanupSession(restoreOriginalToNativeList: false);
+                CleanupBoardSelector();
+                _boardSelector?.ResetBattleCache();
                 DetachWindowHook();
                 _lastSeenRenderer = null;
                 _updateErrorLogged = false;
@@ -220,6 +255,7 @@ namespace PveSelectEnhanceMod
         {
             UnsubscribeSceneType();
             CleanupSession(restoreOriginalToNativeList: true);
+            CleanupBoardSelector();
             DetachWindowHook();
             _lastSeenRenderer = null;
             UnloadBackArrowTexture();
@@ -263,6 +299,8 @@ namespace PveSelectEnhanceMod
                 if (!isBattle && wasBattle)
                 {
                     CleanupSession(restoreOriginalToNativeList: false);
+                    CleanupBoardSelector();
+                    _boardSelector?.ResetBattleCache();
                     DetachWindowHook();
                     _lastSeenRenderer = null;
                 }
@@ -318,6 +356,7 @@ namespace PveSelectEnhanceMod
             {
                 if (_session != null)
                     CleanupSession(restoreOriginalToNativeList: false);
+                CleanupBoardSelector();
                 DetachWindowHook();
                 _lastSeenRenderer = null;
                 return;
@@ -333,6 +372,11 @@ namespace PveSelectEnhanceMod
                     CleanupSession(restoreOriginalToNativeList: true);
                     _lastSeenRenderer = null;
                 }
+                else if (_activeCandidates != null)
+                {
+                    _lastSeenRenderer = null;
+                }
+                CleanupBoardSelector();
                 return;
             }
 
@@ -341,6 +385,7 @@ namespace PveSelectEnhanceMod
             {
                 if (_session != null)
                     CleanupSession(restoreOriginalToNativeList: true);
+                CleanupBoardSelector();
                 return;
             }
 
@@ -353,6 +398,11 @@ namespace PveSelectEnhanceMod
             if (_session != null && ReferenceEquals(_session.NativeList, nativeList))
             {
                 SyncLayoutIfResized(_session);
+            }
+
+            if (_cfg.EnableBoardClickSelect && _boardSelector != null && _boardSelector.HasSession)
+            {
+                _boardSelector.Tick(_cfg.BoardSelectOnlyWhenHidden);
             }
 
             ListItemRenderer renderer = nativeList.itemRenderer;
@@ -393,11 +443,78 @@ namespace PveSelectEnhanceMod
             try
             {
                 CleanupSession(restoreOriginalToNativeList: true);
+                CleanupBoardSelector();
                 _lastSeenRenderer = null;
             }
             catch (Exception ex)
             {
                 Log.Warn("关闭选怪弹窗清理覆盖层失败：" + ex.Message);
+            }
+        }
+
+        private void CleanupBoardSelector()
+        {
+            _boardSelector?.Detach();
+            _activeCandidates = null;
+            _activeWindow = null;
+            _activeView = null;
+            _activeNativeList = null;
+        }
+
+        private void OnBoardCandidateClicked(BoardClickSelector.CandidateItem candidate)
+        {
+            if (candidate == null || candidate.Button == null || candidate.Button.isDisposed)
+                return;
+
+            try
+            {
+                // 1) 直接复用原版按钮点击回调，走游戏原生 ChooseTarget 选中/取消选中、切镜头与多选上限逻辑
+                candidate.Button.onClick.Call();
+
+                // 2) 若当前处于折叠会话，自动同步角标并定位到该怪所在视图（多怪组自动展开二级列表并滚入视野高亮）
+                if (_session != null && _session.DisplayList != null && !_session.DisplayList.isDisposed)
+                {
+                    RefreshCategorySelectionBadges(_session);
+
+                    MonsterGroupingEngine.MonsterGroup group = FindGroup(_session.Plan, candidate.HeroId);
+                    if (group != null && group.IsMulti)
+                    {
+                        if (!_session.CurrentCategoryHeroId.HasValue || _session.CurrentCategoryHeroId.Value != candidate.HeroId)
+                        {
+                            EnterCategory(candidate.HeroId);
+                        }
+                    }
+
+                    int childIdx = _session.DisplayList.GetChildIndex(candidate.Button);
+                    if (childIdx >= 0)
+                    {
+                        _session.DisplayList.ScrollToView(childIdx, false);
+                    }
+                    UpdateNativeScrollArrows(_session);
+                }
+                else if (_activeNativeList != null && !_activeNativeList.isDisposed)
+                {
+                    int childIdx = _activeNativeList.GetChildIndex(candidate.Button);
+                    if (childIdx >= 0)
+                    {
+                        _activeNativeList.ScrollToView(childIdx, false);
+                    }
+                }
+
+                // 3) 若之前处于隐藏看棋盘状态且开启了自动弹回，立即恢复显示怪物选框，留给玩家核对后点「确认」
+                if (_cfg.BoardSelectAutoShowWindow && _activeView != null && _activeView.Hide != null && _activeView.Hide.selectedIndex != 0)
+                {
+                    _activeView.Hide.selectedIndex = 0;
+                }
+
+                string label = string.IsNullOrWhiteSpace(candidate.OrdinText)
+                    ? candidate.DisplayName
+                    : (candidate.DisplayName + " " + candidate.OrdinText);
+                Log.Info("棋盘直点选中目标：" + label + "。");
+            }
+            catch (Exception ex)
+            {
+                Log.Warn("棋盘点选同步目标状态失败：" + ex.Message);
             }
         }
 
@@ -453,6 +570,7 @@ namespace PveSelectEnhanceMod
             {
                 CleanupSession(restoreOriginalToNativeList: false);
             }
+            CleanupBoardSelector();
 
             BattleLogic battle = TryGetBattleLogic();
             if (battle == null)
@@ -461,6 +579,7 @@ namespace PveSelectEnhanceMod
             int childCount = nativeList.numChildren;
             var originalButtons = new List<UIButton_MonsterItem>(childCount);
             var descriptors = new List<MonsterGroupingEngine.MonsterItemDescriptor>(childCount);
+            var candidates = new List<BoardClickSelector.CandidateItem>(childCount);
 
             for (int i = 0; i < childCount; i++)
             {
@@ -480,9 +599,42 @@ namespace PveSelectEnhanceMod
                 int heroId = targetData.player.Hero.HeroId;
                 bool isMonster = targetData.characterType == CharacterType.Monster;
                 string displayName = ResolveDisplayName(heroId, targetData.characterType, btn);
+                string ordinText = (btn.txt_Ordin != null && btn.txt_Ordin.visible && !string.IsNullOrWhiteSpace(btn.txt_Ordin.text))
+                    ? btn.txt_Ordin.text.Trim()
+                    : string.Empty;
 
                 originalButtons.Add(btn);
                 descriptors.Add(new MonsterGroupingEngine.MonsterItemDescriptor(i, playerId, heroId, displayName, isMonster));
+                candidates.Add(new BoardClickSelector.CandidateItem
+                {
+                    Index = i,
+                    PlayerId = playerId,
+                    HeroId = heroId,
+                    DisplayName = displayName,
+                    OrdinText = ordinText,
+                    IsMonster = isMonster,
+                    Button = btn,
+                    CharacterInst = targetData.CharacterInst
+                });
+            }
+
+            // 共享同一份合法候选源：独立挂载棋盘直点选怪（无论怪物折叠子开关是否开启、是否达到折叠阈值均生效）
+            _activeWindow = window;
+            _activeView = view;
+            _activeNativeList = nativeList;
+            _activeCandidates = candidates;
+
+            if (_cfg.EnableBoardClickSelect && _boardSelector != null && originalButtons.Count > 0)
+            {
+                _boardSelector.Attach(window, view, candidates, originalButtons[0], _cfg.BoardSelectOnlyWhenHidden);
+                _boardSelector.Tick(_cfg.BoardSelectOnlyWhenHidden);
+            }
+
+            if (!_cfg.EnableMonsterGrouping)
+            {
+                nativeList.visible = !IsHiddenByController(view);
+                Log.Info(string.Format("「怪物折叠」子开关已关闭，保持原版平铺（共 {0} 项）。", childCount));
+                return;
             }
 
             MonsterGroupingEngine.GroupingPlan plan =
@@ -515,7 +667,7 @@ namespace PveSelectEnhanceMod
                     return;
 
                 NTexture arrowTex = EnsureBackArrowTexture();
-                backWidget = CreateBackButtonWidget(originalButtons[0], nativeList.height, arrowTex);
+                backWidget = CreateBackButtonWidget(originalButtons[0], arrowTex);
                 if (backWidget == null)
                 {
                     clonedDisplayList.Dispose();
@@ -558,9 +710,6 @@ namespace PveSelectEnhanceMod
                 overlayHost.AddChild(clonedDisplayList);
                 overlayHost.AddChild(backWidget.Root);
 
-                bool hasOrigLeftArrowX = view.com_LeftArrow != null && !view.com_LeftArrow.isDisposed;
-                float origLeftArrowX = hasOrigLeftArrowX ? view.com_LeftArrow.x : 0f;
-
                 var session = new ActiveSession
                 {
                     Window = window,
@@ -575,10 +724,7 @@ namespace PveSelectEnhanceMod
                     BaseListX = nativeList.x,
                     BaseListY = nativeList.y,
                     BaseListWidth = nativeList.width,
-                    BaseListHeight = nativeList.height,
-                    BaseColumnGap = nativeList.columnGap,
-                    HasOrigLeftArrowX = hasOrigLeftArrowX,
-                    OrigLeftArrowX = origLeftArrowX
+                    BaseListHeight = nativeList.height
                 };
 
                 for (int i = 0; i < originalButtons.Count; i++)
@@ -668,26 +814,34 @@ namespace PveSelectEnhanceMod
             session.BaseListY = nl.y;
             session.BaseListWidth = nl.width;
             session.BaseListHeight = nl.height;
-            session.BaseColumnGap = nl.columnGap;
 
             if (session.OverlayHost != null && !session.OverlayHost.isDisposed)
             {
                 session.OverlayHost.SetSize(session.View.width, session.View.height);
             }
 
-            if (session.IsInOverview)
+            if (session.DisplayList != null && !session.DisplayList.isDisposed)
             {
-                if (session.View.com_LeftArrow != null && !session.View.com_LeftArrow.isDisposed)
+                session.DisplayList.SetXY(session.BaseListX, session.BaseListY);
+                session.DisplayList.SetSize(session.BaseListWidth, session.BaseListHeight);
+                session.DisplayList.EnsureBoundsCorrect();
+            }
+
+            if (!session.IsInOverview && session.BackWidget != null && session.BackWidget.Root != null && !session.BackWidget.Root.isDisposed)
+            {
+                KillBackButtonTweensSafe(session.BackWidget);
+                Vector2 pos = ComputeBackButtonTopLeftPos(session);
+                session.BackWidget.Root.SetXY(pos.x, pos.y);
+                session.BackWidget.Root.SetScale(1f, 1f);
+                session.BackWidget.Root.alpha = 1f;
+                if (session.BackWidget.MonsterIcon != null && !session.BackWidget.MonsterIcon.isDisposed)
                 {
-                    session.OrigLeftArrowX = session.View.com_LeftArrow.x;
-                    session.HasOrigLeftArrowX = true;
+                    session.BackWidget.MonsterIcon.SetScale(BackIconTargetScale, BackIconTargetScale);
+                    session.BackWidget.MonsterIcon.rotation = BackIconTargetRotation;
                 }
-                RenderOverview(restoreScroll: true);
             }
-            else if (session.CurrentCategoryHeroId.HasValue)
-            {
-                EnterCategory(session.CurrentCategoryHeroId.Value);
-            }
+
+            UpdateNativeScrollArrows(session);
         }
 
         private void RenderOverview(bool restoreScroll)
@@ -700,12 +854,10 @@ namespace PveSelectEnhanceMod
             _session.CurrentCategoryHeroId = null;
 
             if (_session.BackWidget != null && _session.BackWidget.Root != null && !_session.BackWidget.Root.isDisposed)
+            {
+                KillBackButtonTweensSafe(_session.BackWidget);
                 _session.BackWidget.Root.visible = false;
-
-            RestoreLeftArrowPosition(_session);
-
-            displayList.SetXY(_session.BaseListX, _session.BaseListY);
-            displayList.SetSize(_session.BaseListWidth, _session.BaseListHeight);
+            }
 
             List<MonsterGroupingEngine.MonsterGroup> groups = _session.Plan.Groups;
             for (int i = 0; i < groups.Count; i++)
@@ -758,51 +910,16 @@ namespace PveSelectEnhanceMod
                 DetachAllChildrenWithoutDispose(displayList);
                 _session.CurrentCategoryHeroId = heroId;
 
-                float gap = _session.BaseColumnGap > 0f ? _session.BaseColumnGap : MinBackGap;
-                int memberCount = 0;
-                float contentWidth = 0f;
-
+                // 完全不改动 DisplayList 宽高、边距、对齐与原版滚动箭头，100% 保留原版居中与拖拽滚动体验
                 for (int i = 0; i < targetGroup.Members.Count; i++)
                 {
                     int origIdx = targetGroup.Members[i].OriginalIndex;
                     if (_session.ButtonByOriginalIndex.TryGetValue(origIdx, out UIButton_MonsterItem realBtn) &&
                         realBtn != null && !realBtn.isDisposed)
                     {
-                        if (memberCount > 0) contentWidth += gap;
-                        contentWidth += realBtn.width > 1f ? realBtn.width : 176f;
                         displayList.AddChild(realBtn);
-                        memberCount++;
                     }
                 }
-
-                // 纯几何居中 Flex 行排版：
-                // 一屏放得下时「返回按钮 + 右侧怪物」整体居中紧挨；超宽需滚动时自动贴左固定返回并启用横向滚动
-                bool hasBack = _session.BackWidget != null && _session.BackWidget.Root != null && !_session.BackWidget.Root.isDisposed;
-                float backW = hasBack ? _session.BackWidget.Root.width : 0f;
-                float rightOffset = hasBack ? (backW + gap) : 0f;
-                float maxListWidth = Math.Max(120f, _session.BaseListWidth - rightOffset);
-                float totalNeeded = rightOffset + contentWidth;
-                float startX = _session.BaseListX + Math.Max(0f, (_session.BaseListWidth - totalNeeded) * 0.5f);
-                float listWidth = Math.Min(contentWidth + 2f, maxListWidth);
-
-                if (hasBack)
-                {
-                    UIButton_MonsterItem sampleBtn = _session.ButtonByOriginalIndex[targetGroup.Members[0].OriginalIndex];
-                    UpdateBackButtonMonsterIcon(_session.BackWidget, sampleBtn);
-
-                    // 与原版列表顶部对齐，使左倾小怪与右侧怪物头像保持同一水平视觉带且完全避开底部黑条
-                    _session.BackWidget.Root.SetXY(startX, _session.BaseListY);
-                    _session.BackWidget.Root.visible = true;
-
-                    // 左翻页箭头贴近固定返回按钮与滚动列表交界处
-                    if (_session.View != null && _session.View.com_LeftArrow != null && !_session.View.com_LeftArrow.isDisposed)
-                    {
-                        _session.View.com_LeftArrow.x = startX + backW + 2f;
-                    }
-                }
-
-                displayList.SetXY(startX + rightOffset, _session.BaseListY);
-                displayList.SetSize(listWidth, _session.BaseListHeight);
 
                 displayList.EnsureBoundsCorrect();
                 if (displayList.scrollPane != null)
@@ -811,11 +928,75 @@ namespace PveSelectEnhanceMod
                 }
 
                 UpdateNativeScrollArrows(_session);
+
+                // 返回按钮以 absolute 定位在选框左上外沿，并播放向左上旋转+缩放弹出过渡动画
+                if (_session.BackWidget != null && _session.BackWidget.Root != null && !_session.BackWidget.Root.isDisposed)
+                {
+                    UIButton_MonsterItem sampleBtn = _session.ButtonByOriginalIndex[targetGroup.Members[0].OriginalIndex];
+                    UpdateBackButtonMonsterIcon(_session.BackWidget, sampleBtn);
+                    Vector2 targetPos = ComputeBackButtonTopLeftPos(_session);
+                    PlayBackButtonEnterAnimationSafe(_session.BackWidget, targetPos.x, targetPos.y);
+                }
             }
             catch (Exception ex)
             {
                 Log.Warn("展开怪物类别视图失败，已回退原版列表：" + ex.Message);
                 SafeRollbackSession();
+            }
+        }
+
+        private static Vector2 ComputeBackButtonTopLeftPos(ActiveSession session)
+        {
+            float widgetH = (session != null && session.BackWidget != null && session.BackWidget.Root != null)
+                ? session.BackWidget.Root.height
+                : 82f;
+            float x = session != null ? session.BaseListX : 348f;
+            // 在原选框左上外沿基础上往下移自身高度的 60%，让图标自然骑在选框左上角边缘、一眼可见
+            float baseTopY = session != null ? Math.Max(82f, session.BaseListY - widgetH - 4f) : 92f;
+            float y = baseTopY + widgetH * 0.60f;
+            return new Vector2(x, y);
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void KillBackButtonTweensSafe(BackButtonWidget widget)
+        {
+            if (widget == null)
+                return;
+
+            if (widget.Root != null && !widget.Root.isDisposed)
+            {
+                GTween.Kill(widget.Root, false);
+            }
+            if (widget.MonsterIcon != null && !widget.MonsterIcon.isDisposed)
+            {
+                GTween.Kill(widget.MonsterIcon, false);
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void PlayBackButtonEnterAnimationSafe(BackButtonWidget widget, float targetX, float targetY)
+        {
+            if (widget == null || widget.Root == null || widget.Root.isDisposed)
+                return;
+
+            KillBackButtonTweensSafe(widget);
+
+            GComponent root = widget.Root;
+            root.SetXY(targetX + 26f, targetY + 18f);
+            root.SetScale(0.52f, 0.52f);
+            root.alpha = 0f;
+            root.visible = true;
+
+            root.TweenMove(new Vector2(targetX, targetY), 0.24f).SetEase(EaseType.BackOut);
+            root.TweenScale(new Vector2(1f, 1f), 0.24f).SetEase(EaseType.BackOut);
+            root.TweenFade(1f, 0.16f).SetEase(EaseType.QuadOut);
+
+            if (widget.MonsterIcon != null && !widget.MonsterIcon.isDisposed)
+            {
+                widget.MonsterIcon.rotation = 18f;
+                widget.MonsterIcon.SetScale(0.30f, 0.30f);
+                widget.MonsterIcon.TweenRotate(BackIconTargetRotation, 0.28f).SetEase(EaseType.BackOut);
+                widget.MonsterIcon.TweenScale(new Vector2(BackIconTargetScale, BackIconTargetScale), 0.28f).SetEase(EaseType.BackOut);
             }
         }
 
@@ -840,21 +1021,11 @@ namespace PveSelectEnhanceMod
             try
             {
                 CleanupSession(restoreOriginalToNativeList: true);
+                CleanupBoardSelector();
             }
             catch (Exception ex)
             {
                 Log.Warn("回滚原版列表时发生异常：" + ex.Message);
-            }
-        }
-
-        private static void RestoreLeftArrowPosition(ActiveSession session)
-        {
-            if (session == null || !session.HasOrigLeftArrowX || session.View == null)
-                return;
-
-            if (session.View.com_LeftArrow != null && !session.View.com_LeftArrow.isDisposed)
-            {
-                session.View.com_LeftArrow.x = session.OrigLeftArrowX;
             }
         }
 
@@ -871,7 +1042,7 @@ namespace PveSelectEnhanceMod
                 if (_session.CategoryCards.TryGetValue(group.HeroId, out CategoryCardHandle handle) &&
                     handle.Card != null && !handle.Card.isDisposed)
                 {
-                    ApplyCategoryTitleStyle(handle.Card.txt_Name, group.FormatCategoryTitle(), handle.NativeTitleStyle);
+                    ApplyCategoryTitleStyle(handle, group.FormatCategoryTitle());
                 }
             }
         }
@@ -981,8 +1152,6 @@ namespace PveSelectEnhanceMod
                 session.DisplayList.scrollPane.onScroll.Remove(_onDisplayScrollCallback);
             }
 
-            RestoreLeftArrowPosition(session);
-
             for (int i = 0; i < session.OriginalButtons.Count; i++)
             {
                 UIButton_MonsterItem btn = session.OriginalButtons[i];
@@ -1050,6 +1219,8 @@ namespace PveSelectEnhanceMod
             if (widget == null)
                 return;
 
+            KillBackButtonTweensSafe(widget);
+
             // 先显式解绑共享的 _backArrowTexture，防止 GLoader.Dispose() 误触发纹理释放
             if (widget.ArrowIcon != null && !widget.ArrowIcon.isDisposed)
             {
@@ -1087,6 +1258,7 @@ namespace PveSelectEnhanceMod
             TitleStyleSnapshot nativeStyle = CaptureTitleStyle(styleSource, card.txt_Name);
 
             // 放宽类别名文本框宽度并居中对齐，防止「怪物名 ×N」触发原版 Shrink 自动缩字；微调 Y 轴填补隐藏血量后的留白
+            GTextField customTitle = null;
             if (card.txt_Name != null)
             {
                 if (card.width > 16f)
@@ -1099,19 +1271,38 @@ namespace PveSelectEnhanceMod
                 {
                     card.txt_Name.y = (card.txt_curLife.y + card.txt_Name.y) * 0.5f;
                 }
-            }
 
-            ApplyCategoryTitleStyle(card.txt_Name, group.FormatCategoryTitle(), nativeStyle);
+                // 独立干净的 GTextField 用于自定义描边/字色，彻底与原生 TMP 字体及 status 控制器隔离，对齐已实测锐利的「返回」字体管线
+                customTitle = new GTextField();
+                customTitle.name = "cesium-pve-category-title";
+                customTitle.touchable = false;
+                customTitle.singleLine = true;
+                customTitle.autoSize = AutoSizeType.Shrink;
+                customTitle.align = AlignType.Center;
+                customTitle.verticalAlign = VertAlignType.Middle;
+                customTitle.SetXY(card.txt_Name.x, card.txt_Name.y);
+                customTitle.SetSize(card.txt_Name.width, Math.Max(card.txt_Name.height, nativeStyle.Size + 14f));
+                customTitle.visible = false;
+
+                int nameIdx = card.GetChildIndex(card.txt_Name);
+                if (nameIdx >= 0)
+                    card.AddChildAt(customTitle, nameIdx + 1);
+                else
+                    card.AddChild(customTitle);
+            }
 
             if (card.txt_Ordin != null)
                 card.txt_Ordin.visible = false;
 
             card.data = null;
-            return new CategoryCardHandle
+            var handle = new CategoryCardHandle
             {
                 Card = card,
+                CustomTitleField = customTitle,
                 NativeTitleStyle = nativeStyle
             };
+            ApplyCategoryTitleStyle(handle, group.FormatCategoryTitle());
+            return handle;
         }
 
         private static void ApplySymmetricFanIconStack(
@@ -1187,66 +1378,34 @@ namespace PveSelectEnhanceMod
         }
 
         /// <summary>
-        /// 无框透明悬浮式「返回」控件（完全融入原版无框漂浮画风，并收束在底部黑条 Buff 区上方）：
-        /// - 与右侧怪物立绘同水平高度的 0.8× 左倾 15° 小怪头像（UI.TextureLoader）；
-        /// - 紧贴小怪左下角的白色弧形返回箭头 Icon；
-        /// - 紧挨箭头右侧、沿用游戏原版字体与 SDF 描边粗细的清晰白色「返回」字样。
+        /// 独立绝对定位在选框左上外沿的紧凑横向「返回」控件（绝不占怪物列表宽度、零遮挡）：
+        /// - 左侧 0.64× 左倾 15° 当前类别怪物头像（UI.TextureLoader）；
+        /// - 紧贴小怪左下角的大号白色弧形返回箭头 Icon；
+        /// - 紧挨箭头右侧、已验证锐利的白色「返回」字样（FairyGUI 默认字体 + 2f 深色描边）。
         /// </summary>
         private static BackButtonWidget CreateBackButtonWidget(
             UIButton_MonsterItem sampleBtn,
-            float listHeight,
             NTexture arrowTexture)
         {
-            float cardW = (sampleBtn != null && sampleBtn.width > 1f) ? sampleBtn.width : 176f;
-            float cardH = (sampleBtn != null && sampleBtn.height > 1f) ? sampleBtn.height : (listHeight > 1f ? listHeight : 220f);
-
-            // 将返回按钮高度收束在底部黑色 Buff 条上方，绝不侵入黑条
-            float bodyBottomY = cardH * 0.74f;
-            if (sampleBtn != null)
-            {
-                if (sampleBtn.list_buff != null && sampleBtn.list_buff.y > 40f)
-                {
-                    bodyBottomY = Math.Min(cardH, sampleBtn.list_buff.y - 6f);
-                }
-                else if (sampleBtn.txt_Name != null && sampleBtn.txt_Name.y > 20f)
-                {
-                    bodyBottomY = Math.Min(cardH, sampleBtn.txt_Name.y + sampleBtn.txt_Name.height + 28f);
-                }
-            }
-            float widgetW = ClampFloat(cardW * 0.78f, 128f, 172f);
-            float widgetH = Math.Max(120f, bodyBottomY);
+            const float widgetH = 82f;
+            float widgetW = 164f;
 
             GComponent root = new GComponent();
             root.name = "cesium-pve-select-back-btn";
             root.SetSize(widgetW, widgetH);
+            root.SetPivot(0.5f, 0.5f, false); // 以中心为缩放支点，保持 (x, y) 仍为左上角坐标
             root.opaque = true; // 无可见底框，整个透明区域可点
             root.touchable = true;
             root.visible = false;
 
-            float sampleIconW = (sampleBtn != null && sampleBtn.loader_Icon != null && sampleBtn.loader_Icon.width > 1f)
-                ? sampleBtn.loader_Icon.width : 120f;
-            float sampleIconH = (sampleBtn != null && sampleBtn.loader_Icon != null && sampleBtn.loader_Icon.height > 1f)
-                ? sampleBtn.loader_Icon.height : 120f;
-            float srcIconCenterY = widgetH * 0.38f;
-            if (sampleBtn != null && sampleBtn.loader_Icon != null)
-            {
-                GLoader srcIcon = sampleBtn.loader_Icon;
-                srcIconCenterY = srcIcon.y + sampleIconH * (0.5f - (srcIcon.pivotAsAnchor ? srcIcon.pivotY : 0f));
-            }
-
-            float maxIconDim = Math.Min(widgetW * 0.82f, widgetH * 0.68f);
-            float fitScale = Math.Min(1f, maxIconDim / Math.Max(sampleIconW, sampleIconH));
-            float iconBaseW = sampleIconW * fitScale;
-            float iconBaseH = sampleIconH * fitScale;
-            float visualIconH = iconBaseH * 0.80f;
-
-            // 使用游戏原生 UI.TextureLoader 加载 Addressables 怪物头像（0.8×、左倾 15°、与右侧怪物齐平）
+            // 左侧 0.64× 左倾 15° 小怪头像（高度适配 82px 紧凑导航条）
+            const float iconBaseDim = 96f;
             GLoader monsterIcon = CreateGameTextureLoaderSafe();
-            monsterIcon.SetSize(iconBaseW, iconBaseH);
+            monsterIcon.SetSize(iconBaseDim, iconBaseDim);
             monsterIcon.SetPivot(0.5f, 0.5f, true);
-            monsterIcon.SetScale(0.80f, 0.80f);
-            monsterIcon.rotation = -15f;
-            monsterIcon.SetXY(widgetW * 0.48f, srcIconCenterY);
+            monsterIcon.SetScale(BackIconTargetScale, BackIconTargetScale);
+            monsterIcon.rotation = BackIconTargetRotation;
+            monsterIcon.SetXY(46f, 32f);
             monsterIcon.touchable = false;
             if (sampleBtn != null && sampleBtn.loader_Icon != null)
             {
@@ -1262,21 +1421,14 @@ namespace PveSelectEnhanceMod
             }
             root.AddChild(monsterIcon);
 
-            // 白色弧形返回箭头紧贴在小怪左下角，与「返回」文字组成紧凑整体且完全位于底部黑条上方
-            float arrowSize = ClampFloat(Math.Min(widgetW, widgetH) * 0.38f, 44f, 62f);
-            float arrowX = Math.Max(4f, widgetW * 0.08f);
-            float arrowY = ClampFloat(srcIconCenterY + visualIconH * 0.24f, 20f, widgetH - arrowSize - 4f);
+            // 放大后的白色弧形返回箭头紧贴 0.64× 小怪左下角
+            const float arrowSize = 58f;
+            const float arrowX = 6f;
+            const float arrowY = 22f;
 
             GTextField srcName = sampleBtn != null ? sampleBtn.txt_Name : null;
             TextFormat srcFmt = srcName != null ? srcName.textFormat : null;
-            float nativeStroke = ResolveSafeOutlineWidth(srcName);
-            Color nativeStrokeColor = (srcName != null) ? srcName.strokeColor : new Color(0.06f, 0.09f, 0.18f, 1f);
-            if (nativeStrokeColor.a < 0.05f)
-            {
-                nativeStrokeColor = (srcFmt != null && srcFmt.outlineColor.a > 0.05f)
-                    ? srcFmt.outlineColor
-                    : new Color(0.06f, 0.09f, 0.18f, 1f);
-            }
+            Color darkOutline = new Color(0.06f, 0.09f, 0.18f, 0.95f);
 
             GLoader arrowIcon = null;
             GTextField arrowFallback = null;
@@ -1298,60 +1450,44 @@ namespace PveSelectEnhanceMod
                 arrowFallback = new GTextField();
                 arrowFallback.SetXY(arrowX, arrowY);
                 arrowFallback.SetSize(arrowSize, arrowSize);
+                arrowFallback.singleLine = true;
                 arrowFallback.align = AlignType.Center;
                 arrowFallback.verticalAlign = VertAlignType.Middle;
                 arrowFallback.touchable = false;
-                TextFormat fbFmt = arrowFallback.textFormat;
-                if (srcFmt != null && !string.IsNullOrEmpty(srcFmt.font))
-                    fbFmt.font = srcFmt.font;
-                fbFmt.size = 30;
+                TextFormat fbFmt = new TextFormat();
+                fbFmt.size = 36;
                 fbFmt.bold = true;
                 fbFmt.color = Color.white;
-                fbFmt.outline = nativeStroke;
-                fbFmt.outlineColor = nativeStrokeColor;
+                fbFmt.outline = 2f;
+                fbFmt.outlineColor = darkOutline;
                 arrowFallback.textFormat = fbFmt;
-                arrowFallback.color = Color.white;
-                arrowFallback.stroke = nativeStroke;
-                arrowFallback.strokeColor = nativeStrokeColor;
                 arrowFallback.text = "↩";
                 root.AddChild(arrowFallback);
             }
 
-            // 「返回」标签通过 CopyFrom 完整复用原版 txt_Name 的 TMP SDF 字体/描边/阴影参数，确保清晰锐利无糊边
+            // 「返回」标签保持实测清晰的 FairyGUI 默认字体 + 2f 深色描边样式
             GTextField label = new GTextField();
             label.touchable = false;
+            label.singleLine = true;
             label.autoSize = AutoSizeType.Both;
             label.align = AlignType.Left;
             label.verticalAlign = VertAlignType.Middle;
 
-            TextFormat lblFmt = label.textFormat;
-            if (srcFmt != null)
-            {
-                lblFmt.CopyFrom(srcFmt);
-                lblFmt.size = srcFmt.size > 0 ? ClampInt(srcFmt.size, 18, 34) : 24;
-            }
-            else
-            {
-                lblFmt.size = 24;
-                lblFmt.bold = true;
-            }
-            lblFmt.align = AlignType.Left;
+            TextFormat lblFmt = new TextFormat();
+            lblFmt.size = (srcFmt != null && srcFmt.size > 0) ? ClampInt(srcFmt.size, 28, 36) : 32;
+            lblFmt.bold = true;
             lblFmt.color = Color.white;
-            lblFmt.outline = nativeStroke;
-            lblFmt.outlineColor = nativeStrokeColor;
+            lblFmt.outline = 2f;
+            lblFmt.outlineColor = darkOutline;
             label.textFormat = lblFmt;
-            label.color = Color.white;
-            label.stroke = nativeStroke;
-            label.strokeColor = nativeStrokeColor;
             label.text = "返回";
 
-            float labelX = arrowX + arrowSize - 4f;
-            float labelY = arrowY + Math.Max(0f, (arrowSize - label.height) * 0.56f);
+            float labelX = arrowX + arrowSize + 4f;
+            float labelY = arrowY + Math.Max(0f, (arrowSize - label.height) * 0.54f);
             label.SetXY(labelX, labelY);
             root.AddChild(label);
 
-            // 若字号较大导致「返回」超出预设宽，自动撑宽返回区避免紧贴时碰到第一只怪
-            float neededW = labelX + label.width + 6f;
+            float neededW = labelX + label.width + 10f;
             if (neededW > widgetW)
             {
                 widgetW = neededW;
@@ -1366,18 +1502,6 @@ namespace PveSelectEnhanceMod
                 ArrowFallbackText = arrowFallback,
                 ReturnLabel = label
             };
-        }
-
-        private static float ResolveSafeOutlineWidth(GTextField srcField)
-        {
-            if (srcField != null)
-            {
-                if (srcField.stroke > 0.001f)
-                    return srcField.stroke;
-                if (srcField.textFormat != null && srcField.textFormat.outline > 0.001f)
-                    return srcField.textFormat.outline;
-            }
-            return FallbackOutlineWidth;
         }
 
         private static void UpdateBackButtonMonsterIcon(BackButtonWidget widget, UIButton_MonsterItem sampleBtn)
@@ -1402,15 +1526,13 @@ namespace PveSelectEnhanceMod
             TextFormat tf = src.textFormat;
             if (tf != null)
             {
-                snap.FormatColor = tf.color;
-                snap.FormatOutline = tf.outline;
-                snap.FormatOutlineColor = tf.outlineColor;
+                snap.NativeFormat = new TextFormat();
+                snap.NativeFormat.CopyFrom(tf);
+                snap.Size = tf.size > 0 ? tf.size : 32;
             }
             else
             {
-                snap.FormatColor = src.color;
-                snap.FormatOutline = src.stroke;
-                snap.FormatOutlineColor = src.strokeColor;
+                snap.Size = 32;
             }
 
             string tplText = (templateField != null ? templateField.text : src.text) ?? string.Empty;
@@ -1418,59 +1540,67 @@ namespace PveSelectEnhanceMod
             return snap;
         }
 
-        private void ApplyCategoryTitleStyle(GTextField field, string plainText, TitleStyleSnapshot nativeStyle)
+        private void ApplyCategoryTitleStyle(CategoryCardHandle handle, string plainText)
         {
-            if (field == null || nativeStyle == null)
+            if (handle == null || handle.Card == null || handle.Card.isDisposed || handle.NativeTitleStyle == null)
                 return;
 
-            field.visible = true;
+            GTextField nativeField = handle.Card.txt_Name;
+            GTextField customField = handle.CustomTitleField;
+            TitleStyleSnapshot nativeStyle = handle.NativeTitleStyle;
 
-            Color targetColor = _cfg.HasCustomNameColor
-                ? new Color(_cfg.NameColorR / 255f, _cfg.NameColorG / 255f, _cfg.NameColorB / 255f, 1f)
-                : nativeStyle.Color;
-
-            Color targetFormatColor = _cfg.HasCustomNameColor ? targetColor : nativeStyle.FormatColor;
-
-            // 沿用原版 SDF 描边粗细（仅当原版完全无描边时使用安全小值 FallbackOutlineWidth），绝不强拉至 2f 吞噬白字芯
-            float targetStroke = _cfg.HasCustomStrokeColor
-                ? (nativeStyle.Stroke > 0.001f ? nativeStyle.Stroke : FallbackOutlineWidth)
-                : nativeStyle.Stroke;
-            Color targetStrokeColor = _cfg.HasCustomStrokeColor
-                ? new Color(_cfg.StrokeColorR / 255f, _cfg.StrokeColorG / 255f, _cfg.StrokeColorB / 255f, 1f)
-                : nativeStyle.StrokeColor;
-
-            float targetFormatOutline = _cfg.HasCustomStrokeColor
-                ? (nativeStyle.FormatOutline > 0.001f ? nativeStyle.FormatOutline : targetStroke)
-                : nativeStyle.FormatOutline;
-            Color targetFormatOutlineColor = _cfg.HasCustomStrokeColor
-                ? targetStrokeColor
-                : nativeStyle.FormatOutlineColor;
-
-            TextFormat tf = field.textFormat;
-            if (tf != null)
+            if ((_cfg.HasCustomStrokeColor || _cfg.HasCustomNameColor) && customField != null && !customField.isDisposed)
             {
-                tf.color = targetFormatColor;
-                tf.outline = targetFormatOutline;
-                tf.outlineColor = targetFormatOutlineColor;
-                field.textFormat = tf;
+                // 对齐已实测清晰锐利的「返回」文案样式（全新 GTextField + FairyGUI 默认字体 + 2f 清晰像素描边）
+                Color targetTextColor = _cfg.HasCustomNameColor
+                    ? new Color(_cfg.NameColorR / 255f, _cfg.NameColorG / 255f, _cfg.NameColorB / 255f, 1f)
+                    : Color.white;
+                Color targetOutlineColor = _cfg.HasCustomStrokeColor
+                    ? new Color(_cfg.StrokeColorR / 255f, _cfg.StrokeColorG / 255f, _cfg.StrokeColorB / 255f, 1f)
+                    : new Color(0.06f, 0.09f, 0.18f, 0.95f);
+
+                TextFormat customFmt = new TextFormat();
+                customFmt.size = nativeStyle.Size > 0 ? nativeStyle.Size : 32;
+                customFmt.bold = true;
+                customFmt.align = AlignType.Center;
+                customFmt.color = targetTextColor;
+                customFmt.outline = 2f;
+                customFmt.outlineColor = targetOutlineColor;
+                customField.textFormat = customFmt;
+                customField.text = plainText;
+                customField.visible = true;
+
+                if (nativeField != null && !nativeField.isDisposed)
+                    nativeField.visible = false;
+                return;
             }
 
-            field.color = targetColor;
-            field.stroke = targetStroke;
-            field.strokeColor = targetStrokeColor;
+            if (customField != null && !customField.isDisposed)
+                customField.visible = false;
 
-            string content = (_cfg.HasCustomNameColor && field.UBBEnabled)
-                ? ("[color=" + _cfg.EffectiveNameColorHex + "]" + plainText + "[/color]")
-                : plainText;
+            if (nativeField == null || nativeField.isDisposed)
+                return;
+
+            nativeField.visible = true;
+            if (nativeStyle.NativeFormat != null)
+            {
+                TextFormat restored = new TextFormat();
+                restored.CopyFrom(nativeStyle.NativeFormat);
+                restored.align = AlignType.Center;
+                nativeField.textFormat = restored;
+                nativeField.color = nativeStyle.Color;
+                nativeField.stroke = nativeStyle.Stroke;
+                nativeField.strokeColor = nativeStyle.StrokeColor;
+            }
 
             if (nativeStyle.UsesNameTemplate)
             {
-                field.SetVar("name", content);
-                field.FlushVars();
+                nativeField.SetVar("name", plainText);
+                nativeField.FlushVars();
             }
             else
             {
-                field.text = content;
+                nativeField.text = plainText;
             }
         }
 
@@ -1681,13 +1811,6 @@ namespace PveSelectEnhanceMod
                 return;
 
             MethodOnScrollItem.Invoke(window, null);
-        }
-
-        private static float ClampFloat(float v, float min, float max)
-        {
-            if (v < min) return min;
-            if (v > max) return max;
-            return v;
         }
 
         private static int ClampInt(int v, int min, int max)

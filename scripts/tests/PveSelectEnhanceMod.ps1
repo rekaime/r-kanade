@@ -62,3 +62,27 @@ $aBad2 = [object[]]@("#GGGGGG", $null, [byte]0, [byte]0, [byte]0)
 $rBad2 = $parseHex.Invoke($null, $aBad2)
 $hexOk = $rValid -and ($aValid[1] -eq "#BE185D") -and ($aValid[2] -eq 190) -and $rBare -and ($aBare[1] -eq "#39C5BB") -and (-not $rBad1) -and (-not $rBad2)
 Assert-True $hexOk "GroupConfig.TryParseHex6 规范化与非法值安全降级"
+
+# 6) BoardHitTestEngine 棋盘投影命中与防拖镜头判定
+$hitType = $asm.GetType("PveSelectEnhanceMod.BoardHitTestEngine")
+$rectType = $asm.GetType("PveSelectEnhanceMod.BoardHitTestEngine+ProjectedTargetRect")
+$rectListType = [System.Collections.Generic.List``1].MakeGenericType($rectType)
+$isClickMethod = $hitType.GetMethod("IsClickNotDrag")
+$pickMethod = $hitType.GetMethod("PickCandidateAt")
+$clampMethod = $hitType.GetMethod("ComputeClampedBox")
+
+$clickShort = $isClickMethod.Invoke($null, [object[]]@([single]100, [single]100, [single]105, [single]106, [single]8))
+$clickDrag = $isClickMethod.Invoke($null, [object[]]@([single]100, [single]100, [single]112, [single]100, [single]8))
+Assert-True ($clickShort -and (-not $clickDrag)) "BoardHitTestEngine.IsClickNotDrag 区分轻点与拖镜头"
+
+$rl = [Activator]::CreateInstance($rectListType)
+$rl.Add([Activator]::CreateInstance($rectType, @([int]1, [single]100, [single]100, [single]100, [single]100, [single]12.0)))
+$rl.Add([Activator]::CreateInstance($rectType, @([int]2, [single]140, [single]120, [single]100, [single]100, [single]8.0)))
+$hitMiss = $pickMethod.Invoke($null, [object[]]@([single]10, [single]10, $rl))
+$hitSingle = $pickMethod.Invoke($null, [object[]]@([single]110, [single]110, $rl))
+$hitOverlap = $pickMethod.Invoke($null, [object[]]@([single]160, [single]150, $rl))
+Assert-True (($hitMiss -eq -1) -and ($hitSingle -eq 1) -and ($hitOverlap -eq 2)) "BoardHitTestEngine.PickCandidateAt 空点/单中/重叠优先近镜头"
+
+$clampArgs = [object[]]@([single]100, [single]100, [single]110, [single]110, [single]10, [single]76, [single]84, [single]250, [single]260, [single]0, [single]0, [single]0, [single]0)
+[void]$clampMethod.Invoke($null, $clampArgs)
+Assert-True (($clampArgs[11] -eq 76) -and ($clampArgs[12] -eq 84)) "BoardHitTestEngine.ComputeClampedBox 过小目标保底可点尺寸"

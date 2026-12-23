@@ -1,12 +1,20 @@
 {
   "enabled": true,
+  "enableMonsterGrouping": true,
   "monsterCountThreshold": 5,
   "categoryNameStrokeColorHex": "#BE185D",
   "categoryNameColorHex": "",
+  "enableBoardClickSelect": true,
+  "boardSelectOnlyWhenHidden": true,
+  "boardSelectAutoShowWindow": true,
   "_comments": {
     "enabled": {
       "zh-Hans": "启用模组",
       "en": "Enable mod"
+    },
+    "enableMonsterGrouping": {
+      "zh-Hans": "【怪物折叠】启用怪物列表按种类折叠",
+      "en": "[Monster Grouping] Group target list by monster species"
     },
     "monsterCountThreshold": {
       "zh-Hans": "【怪物折叠】至少存在多少只怪时触发折叠（最小值 1）",
@@ -19,6 +27,18 @@
     "categoryNameColorHex": {
       "zh-Hans": "【怪物折叠】自定义名称颜色",
       "en": "[Monster Grouping] Custom category title text color (#RRGGBB, empty keeps default)"
+    },
+    "enableBoardClickSelect": {
+      "zh-Hans": "【棋盘点选】选怪时允许直接点击棋盘上的怪物",
+      "en": "[Board Click] Allow clicking monsters directly on the 3D board during selection"
+    },
+    "boardSelectOnlyWhenHidden": {
+      "zh-Hans": "【棋盘点选】仅在隐藏选怪列表看棋盘时显示外描线并允许点选",
+      "en": "[Board Click] Show outlines and allow board clicking only when the target bar is hidden"
+    },
+    "boardSelectAutoShowWindow": {
+      "zh-Hans": "【棋盘点选】棋盘点选怪物后自动恢复显示选怪框并高亮该目标",
+      "en": "[Board Click] Automatically restore the target selection window after clicking a monster on board"
     }
   }
 }
