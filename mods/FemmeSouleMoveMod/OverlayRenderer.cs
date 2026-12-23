@@ -44,6 +44,13 @@ namespace FemmeSouleMoveMod
         private static PropertyInfo s_cgInteractableProp;
         private static PropertyInfo s_cgBlocksRaycastsProp;
         private static Type s_graphicRaycasterType;
+        private static FieldInfo s_stageInstField;
+        private static bool s_inputReflectionInitialized;
+        private static PropertyInfo s_inputMousePosProp;
+        private static PropertyInfo s_inputTouchCountProp;
+        private static Func<Vector3> s_getMousePosDelegate;
+        private static Func<int> s_getTouchCountDelegate;
+        private static bool s_focusProbeUnsupported;
 
         private readonly ModLogger _log;
         private WidgetHandle _canvasHandle;
@@ -55,6 +62,8 @@ namespace FemmeSouleMoveMod
         private NTexture _nTexture;
 
         private string _failedSpritePath;
+        private bool _pointerErrorLogged;
+        private bool _pointerDisabled;
         private bool _spriteVisible;
         private int _textureWidth;
         private int _textureHeight;
@@ -77,6 +86,8 @@ namespace FemmeSouleMoveMod
         public void ResetFailureState()
         {
             _failedSpritePath = null;
+            _pointerErrorLogged = false;
+            _pointerDisabled = false;
         }
 
         public EnsureReadyResult EnsureReady(string modDir, ModConfigModel cfg)
@@ -137,16 +148,35 @@ namespace FemmeSouleMoveMod
             }
         }
 
-        public bool TryGetPointerCanvasPosition(float canvasWidth, float canvasHeight, out float pointerX, out float pointerY)
+        public bool TryGetPointerCanvasPosition(
+            float canvasWidth,
+            float canvasHeight,
+            out float pointerX,
+            out float pointerY,
+            out bool usedStageFallback)
         {
             pointerX = 0f;
             pointerY = 0f;
+            usedStageFallback = false;
+            if (_pointerDisabled)
+                return false;
+
+            EnsureInputReflection();
+            if (!TryCheckAppFocused())
+                return false;
+
             try
             {
-                return ReadPointerCanvasPositionSafe(canvasWidth, canvasHeight, out pointerX, out pointerY);
+                return ReadPointerCanvasPositionSafe(canvasWidth, canvasHeight, out pointerX, out pointerY, out usedStageFallback);
             }
-            catch
+            catch (Exception ex)
             {
+                _pointerDisabled = true;
+                if (!_pointerErrorLogged)
+                {
+                    _pointerErrorLogged = true;
+                    _log?.Warn("采样鼠标/触控坐标异常，已熔断躲避鼠标功能（热重载配置可重试）：" + ex.Message);
+                }
                 return false;
             }
         }
@@ -356,6 +386,64 @@ namespace FemmeSouleMoveMod
             }
         }
 
+        private static void EnsureInputReflection()
+        {
+            if (s_inputReflectionInitialized)
+                return;
+
+            s_inputReflectionInitialized = true;
+            s_stageInstField = RuntimeAssemblyService.FindField(typeof(Stage), "_inst");
+
+            Type inputType = RuntimeAssemblyService.FindType("UnityEngine.Input");
+            if (inputType == null)
+                return;
+
+            s_inputMousePosProp = RuntimeAssemblyService.FindProperty(inputType, "mousePosition");
+            if (s_inputMousePosProp != null)
+            {
+                MethodInfo getter = s_inputMousePosProp.GetGetMethod(true);
+                if (getter != null)
+                {
+                    try { s_getMousePosDelegate = (Func<Vector3>)Delegate.CreateDelegate(typeof(Func<Vector3>), getter); }
+                    catch { s_getMousePosDelegate = null; }
+                }
+            }
+
+            s_inputTouchCountProp = RuntimeAssemblyService.FindProperty(inputType, "touchCount");
+            if (s_inputTouchCountProp != null)
+            {
+                MethodInfo getter = s_inputTouchCountProp.GetGetMethod(true);
+                if (getter != null)
+                {
+                    try { s_getTouchCountDelegate = (Func<int>)Delegate.CreateDelegate(typeof(Func<int>), getter); }
+                    catch { s_getTouchCountDelegate = null; }
+                }
+            }
+        }
+
+        private bool TryCheckAppFocused()
+        {
+            if (s_focusProbeUnsupported)
+                return true;
+
+            try
+            {
+                return ReadAppFocusedSafe();
+            }
+            catch (Exception ex)
+            {
+                s_focusProbeUnsupported = true;
+                _log?.Warn("焦点状态检测不可用，将忽略失焦门控继续运行躲避鼠标：" + ex.Message);
+                return true;
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static bool ReadAppFocusedSafe()
+        {
+            return Application.isFocused;
+        }
+
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static bool CheckOverlayAliveSafe(
             WidgetHandle canvasHandle,
@@ -539,21 +627,18 @@ namespace FemmeSouleMoveMod
             float canvasWidth,
             float canvasHeight,
             out float pointerX,
-            out float pointerY)
+            out float pointerY,
+            out bool usedStageFallback)
         {
             pointerX = 0f;
             pointerY = 0f;
+            usedStageFallback = false;
             if (canvasWidth <= 1f || canvasHeight <= 1f)
                 return false;
 
-            if (!Application.isFocused)
-                return false;
-
-            Stage stage = Stage.inst;
+            // 先检查 Stage._inst 字段，避免极端早启期访问 Stage.inst 意外触发 Stage.Instantiate()
+            Stage stage = s_stageInstField != null ? (s_stageInstField.GetValue(null) as Stage) : Stage.inst;
             if (stage == null)
-                return false;
-
-            if (Stage.touchScreen && stage.touchCount <= 0)
                 return false;
 
             float stageW = stage.width;
@@ -561,6 +646,60 @@ namespace FemmeSouleMoveMod
             if (stageW <= 1f || stageH <= 1f)
                 return false;
 
+            if (Stage.touchScreen)
+            {
+                // 优先读取实时 Input.touchCount，避免 Stage._touchCount 在 Update/LateUpdate 帧序滞后或手势中断后卡住 > 0
+                int touchCount;
+                if (s_getTouchCountDelegate != null)
+                {
+                    touchCount = s_getTouchCountDelegate();
+                }
+                else if (s_inputTouchCountProp != null)
+                {
+                    touchCount = (int)s_inputTouchCountProp.GetValue(null, null);
+                }
+                else
+                {
+                    touchCount = stage.touchCount;
+                }
+
+                if (touchCount <= 0)
+                    return false;
+
+                Vector2 touchPos = stage.touchPosition;
+                if (float.IsNaN(touchPos.x) || float.IsNaN(touchPos.y)
+                    || touchPos.x < 0f || touchPos.x > stageW
+                    || touchPos.y < 0f || touchPos.y > stageH)
+                {
+                    return false;
+                }
+
+                pointerX = (touchPos.x / stageW) * canvasWidth;
+                pointerY = (1f - (touchPos.y / stageH)) * canvasHeight;
+                return true;
+            }
+
+            // 桌面端优先直读原始 UnityEngine.Input.mousePosition（左下原点 Y 向上），左/下移出窗口直接返回负坐标，彻底杜绝幽灵光标
+            if (s_getMousePosDelegate != null || s_inputMousePosProp != null)
+            {
+                Vector3 raw = s_getMousePosDelegate != null
+                    ? s_getMousePosDelegate()
+                    : (Vector3)s_inputMousePosProp.GetValue(null, null);
+
+                if (float.IsNaN(raw.x) || float.IsNaN(raw.y)
+                    || raw.x < 0f || raw.x > stageW
+                    || raw.y < 0f || raw.y > stageH)
+                {
+                    return false;
+                }
+
+                pointerX = (raw.x / stageW) * canvasWidth;
+                pointerY = (raw.y / stageH) * canvasHeight;
+                return true;
+            }
+
+            // 仅当 Input.mousePosition 反射不可用时降级回 Stage.touchPosition（配合调用方外缘静止超时过滤）
+            usedStageFallback = true;
             Vector2 pos = stage.touchPosition;
             if (float.IsNaN(pos.x) || float.IsNaN(pos.y)
                 || pos.x < 0f || pos.x > stageW
@@ -569,7 +708,6 @@ namespace FemmeSouleMoveMod
                 return false;
             }
 
-            // FairyGUI.Stage.touchPosition 原点在左上角（Y 向下），转换为与 uGUI Canvas 一致的左下角原点（Y 向上）
             pointerX = (pos.x / stageW) * canvasWidth;
             pointerY = (1f - (pos.y / stageH)) * canvasHeight;
             return true;

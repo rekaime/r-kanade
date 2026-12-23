@@ -27,6 +27,7 @@ namespace FemmeSouleMoveMod
         public const float HeadSwayDegAmplitude = 4.5f;
         public const float DodgeOuterRadiusFactor = 1.65f;
         public const float DodgeInnerRadiusFactor = 0.55f;
+        public const float DodgeMaxOuterRadiusViewportRatio = 0.35f;
         public const float DodgeRiseRate = 14.0f;
         public const float DodgeFallRate = 3.2f;
         public const float DodgeMaxCadenceMultiplier = 2.4f;
@@ -222,14 +223,15 @@ namespace FemmeSouleMoveMod
         }
 
         /// <summary>
-        /// 根据鼠标与贴图视觉中心的距离计算躲避目标强度 [0, 1]（smoothstep 平滑过渡）。
+        /// 根据鼠标与贴图视觉中心的距离计算躲避目标强度 [0, 1]（smoothstep 平滑过渡，并对超大缩放下的外半径做视口比例封顶）。
         /// </summary>
         public static float ComputeDodgeTargetIntensity(
             float mouseX,
             float mouseY,
             float visualCenterX,
             float visualCenterY,
-            float spriteWidth)
+            float spriteWidth,
+            float viewportShortSide = 1080f)
         {
             if (float.IsNaN(mouseX) || float.IsInfinity(mouseX)
                 || float.IsNaN(mouseY) || float.IsInfinity(mouseY))
@@ -238,8 +240,10 @@ namespace FemmeSouleMoveMod
             }
 
             float sw = Math.Max(1f, SanitizeFinite(spriteWidth, 160f));
-            float outerR = sw * DodgeOuterRadiusFactor;
-            float innerR = sw * DodgeInnerRadiusFactor;
+            float shortSide = Math.Max(1f, SanitizeFinite(viewportShortSide, 1080f));
+            float maxOuterR = Math.Max(sw * 0.85f, shortSide * DodgeMaxOuterRadiusViewportRatio);
+            float outerR = Math.Min(sw * DodgeOuterRadiusFactor, maxOuterR);
+            float innerR = Math.Min(sw * DodgeInnerRadiusFactor, Math.Max(1f, outerR - 1f));
 
             float dx = mouseX - visualCenterX;
             float dy = mouseY - visualCenterY;

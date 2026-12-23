@@ -305,32 +305,43 @@ namespace FemmeSouleMoveMod
             }
 
             float targetIntensity = 0f;
-            if (_renderer.TryGetPointerCanvasPosition(viewportWidth, viewportHeight, out float mx, out float my))
+            if (_renderer.TryGetPointerCanvasPosition(viewportWidth, viewportHeight, out float mx, out float my, out bool usedStageFallback))
             {
-                bool nearRim = ViewportEdgeOrbit.IsPointerNearOuterRim(mx, my, viewportWidth, viewportHeight);
-                bool moved = !_hasLastPointer
-                    || Math.Abs(mx - _lastPointerX) >= ViewportEdgeOrbit.PointerRimMoveThresholdPx
-                    || Math.Abs(my - _lastPointerY) >= ViewportEdgeOrbit.PointerRimMoveThresholdPx;
-
-                _hasLastPointer = true;
-                _lastPointerX = mx;
-                _lastPointerY = my;
-
-                if (!nearRim || moved)
+                bool ignoreAsGhostCursor = false;
+                if (usedStageFallback)
                 {
-                    _rimIdleSec = 0f;
+                    bool nearRim = ViewportEdgeOrbit.IsPointerNearOuterRim(mx, my, viewportWidth, viewportHeight);
+                    bool moved = !_hasLastPointer
+                        || Math.Abs(mx - _lastPointerX) >= ViewportEdgeOrbit.PointerRimMoveThresholdPx
+                        || Math.Abs(my - _lastPointerY) >= ViewportEdgeOrbit.PointerRimMoveThresholdPx;
+
+                    _hasLastPointer = true;
+                    _lastPointerX = mx;
+                    _lastPointerY = my;
+
+                    if (!nearRim || moved)
+                    {
+                        _rimIdleSec = 0f;
+                    }
+                    else
+                    {
+                        _rimIdleSec += dt;
+                    }
+
+                    ignoreAsGhostCursor = nearRim && _rimIdleSec >= ViewportEdgeOrbit.PointerRimIdleTimeoutSec;
                 }
                 else
                 {
-                    _rimIdleSec += dt;
+                    _hasLastPointer = false;
+                    _rimIdleSec = 0f;
                 }
 
-                // 忽略窗口边缘长时间静止的幽灵光标（鼠标拖出窗口外时 Stage.touchPosition 会冻结在离开边缘）
-                if (!nearRim || _rimIdleSec < ViewportEdgeOrbit.PointerRimIdleTimeoutSec)
+                if (!ignoreAsGhostCursor)
                 {
                     ViewportEdgeOrbit.Pose curPose = ViewportEdgeOrbit.Evaluate(spec, _normalizedProgress, _stridePhaseRad, _cfg.Clockwise);
                     ViewportEdgeOrbit.ComputeVisualCenter(curPose, displayH, out float cx, out float cy);
-                    targetIntensity = ViewportEdgeOrbit.ComputeDodgeTargetIntensity(mx, my, cx, cy, displayW);
+                    float shortSide = Math.Min(viewportWidth, viewportHeight);
+                    targetIntensity = ViewportEdgeOrbit.ComputeDodgeTargetIntensity(mx, my, cx, cy, displayW, shortSide);
                 }
             }
             else

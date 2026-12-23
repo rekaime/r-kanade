@@ -11,7 +11,7 @@ namespace FemmeSouleMoveMod
         public const float DefaultWobbleStrength = 1.0f;
         public const float DefaultStridePeriodSec = 0.48f;
         public const float DefaultOpacity = 1.0f;
-        public const float DefaultMouseDodgeMultiplier = 3.5f;
+        public const float DefaultMouseDodgeMultiplier = 4.5f;
 
         internal const int InternalSortingOrder = 900;
         internal const string InternalSpriteFile = "femme_soule.png";

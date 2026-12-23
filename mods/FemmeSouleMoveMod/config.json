@@ -7,7 +7,7 @@
   "stridePeriodSec": 0.48,
   "cornerRadiusPx": 60,
   "opacity": 1,
-  "mouseDodgeMultiplier": 3.5,
+  "mouseDodgeMultiplier": 4.5,
   "_comments": {
     "enabled": {
       "zh-Hans": "启用模组：关掉立刻消失拱蛋",

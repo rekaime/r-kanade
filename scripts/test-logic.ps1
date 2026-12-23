@@ -477,24 +477,25 @@ try {
             $centerArgs = [object[]]@($p0, [single]140.0, [single]0, [single]0)
             [void]$computeCenter.Invoke($null, $centerArgs)
             $vcx = [double]$centerArgs[2]; $vcy = [double]$centerArgs[3]
-            $tNear = [single]$computeTarget.Invoke($null, @([single]$vcx, [single]$vcy, [single]$vcx, [single]$vcy, [single]160.0))
-            $tMid = [single]$computeTarget.Invoke($null, @([single]($vcx + 176.0), [single]$vcy, [single]$vcx, [single]$vcy, [single]160.0))
-            $tFar = [single]$computeTarget.Invoke($null, @([single]($vcx + 400.0), [single]$vcy, [single]$vcx, [single]$vcy, [single]160.0))
-            $tNaN = [single]$computeTarget.Invoke($null, @([single]::NaN, [single]$vcy, [single]$vcx, [single]$vcy, [single]160.0))
+            $tNear = [single]$computeTarget.Invoke($null, @([single]$vcx, [single]$vcy, [single]$vcx, [single]$vcy, [single]160.0, [single]1080.0))
+            $tMid = [single]$computeTarget.Invoke($null, @([single]($vcx + 176.0), [single]$vcy, [single]$vcx, [single]$vcy, [single]160.0, [single]1080.0))
+            $tFar = [single]$computeTarget.Invoke($null, @([single]($vcx + 400.0), [single]$vcy, [single]$vcx, [single]$vcy, [single]160.0, [single]1080.0))
+            $tBigScaleFar = [single]$computeTarget.Invoke($null, @([single]$vcx, [single]($vcy + 450.0), [single]$vcx, [single]$vcy, [single]480.0, [single]1080.0))
+            $tNaN = [single]$computeTarget.Invoke($null, @([single]::NaN, [single]$vcy, [single]$vcx, [single]$vcy, [single]160.0, [single]1080.0))
             $kUp = [single]$stepDodge.Invoke($null, @([single]0.0, [single]1.0, [single]0.1))
             $kDown = [single]$stepDodge.Invoke($null, @([single]1.0, [single]0.0, [single]0.1))
             $dOff = $evalDodge.Invoke($null, @([single]1.0, [single]1.0))
-            $dDef = $evalDodge.Invoke($null, @([single]1.0, [single]3.5))
+            $dDef = $evalDodge.Invoke($null, @([single]1.0, [single]4.5))
             $dMax = $evalDodge.Invoke($null, @([single]1.0, [single]8.0))
             $rimEdge = [bool]$isRim.Invoke($null, @([single]2.0, [single]500.0, [single]1920.0, [single]1080.0))
             $rimInside = [bool]$isRim.Invoke($null, @([single]120.0, [single]80.0, [single]1920.0, [single]1080.0))
-            $dodgeOk = ($tNear -eq 1.0) -and ($tMid -gt 0.1) -and ($tMid -lt 0.9) -and ($tFar -eq 0.0) -and ($tNaN -eq 0.0) `
+            $dodgeOk = ($tNear -eq 1.0) -and ($tMid -gt 0.1) -and ($tMid -lt 0.9) -and ($tFar -eq 0.0) -and ($tBigScaleFar -eq 0.0) -and ($tNaN -eq 0.0) `
                 -and ($kUp -gt (1.0 - $kDown)) `
                 -and ($dOff.SpeedMultiplier -eq 1.0) -and ($dOff.CadenceMultiplier -eq 1.0) `
-                -and ([Math]::Abs($dDef.SpeedMultiplier - 3.5) -lt 0.001) -and ($dDef.CadenceMultiplier -gt 1.7) -and ($dDef.CadenceMultiplier -lt 2.0) `
+                -and ([Math]::Abs($dDef.SpeedMultiplier - 4.5) -lt 0.001) -and ($dDef.CadenceMultiplier -gt 1.9) -and ($dDef.CadenceMultiplier -lt 2.2) `
                 -and ([Math]::Abs($dMax.SpeedMultiplier - 8.0) -lt 0.001) -and ($dMax.CadenceMultiplier -le 2.401) `
                 -and $rimEdge -and (-not $rimInside)
-            Assert-True $dodgeOk "ViewportEdgeOrbit 鼠标躲避距离平滑、快起慢落、步频封顶与外缘幽灵光标识别"
+            Assert-True $dodgeOk "ViewportEdgeOrbit 鼠标躲避距离平滑、大倍率半径封顶、快起慢落、步频封顶与外缘幽灵光标识别"
         }
     }
 } finally {
