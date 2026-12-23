@@ -1,7 +1,7 @@
 ﻿<#
 .SYNOPSIS
     模组发版/投稿前一键轻体检脚本：
-    版本一致性 -> 与上一版本（git HEAD）配置/权限/SDK 兼容速览 -> Release 构建与包审查 -> apcsm check/verify -> 关键纯逻辑回归 -> 可选封面图检查与游戏日志抽查 -> 输出 SHA-256 交付清单。
+    版本一致性 -> 与上一版本（git HEAD）配置/权限/SDK 兼容速览 -> Release 构建与包审查 -> apcsm check/verify -> 关键纯逻辑回归 -> 可选封面图检查与游戏日志抽查 -> 输出含玩家文案快照与 SHA-256 的交付清单。
 .EXAMPLE
     .\scripts\preflight.ps1 -ModId PveSelectEnhanceMod
     .\scripts\preflight.ps1 -ModId PveSelectEnhanceMod -CoverPath path\to\cover.png -CheckLogs
@@ -113,6 +113,18 @@ if (Test-Path -LiteralPath $rootReadme) {
     $rootReadmeText = Get-Content -LiteralPath $rootReadme -Raw -Encoding UTF8
     if ($rootReadmeText -notmatch [regex]::Escape($ModId)) {
         $warnings.Add("根目录 README.md 尚未列出 $ModId/，提交前可顺手补入目录树。")
+    }
+}
+
+# 检查是否残留 new-mod.ps1 默认占位文案
+if ([string]::IsNullOrWhiteSpace($sidecar.description) -or $sidecar.description -match "请补充面向玩家的一句话模组简介") {
+    $warnings.Add("一句话简介为空或仍为骨架占位文本，发版前请先替换为面向玩家的描述。")
+}
+$modReadmePath = Join-Path $modDir "README.md"
+if (Test-Path -LiteralPath $modReadmePath) {
+    $modReadmeText = Get-Content -LiteralPath $modReadmePath -Raw -Encoding UTF8
+    if ($modReadmeText -match "请用自然简短的语言说明触发条件与实际效果|请补充面向玩家的一句话模组简介") {
+        $warnings.Add("mods/$ModId/README.md 仍残留骨架占位文本，发版前请先完善。")
     }
 }
 Write-Host ("  [OK] 版本一致：{0} v{1}（permissions={2}, sdk={3}）" -f $sidecar.name, $asmVer, $sidecar.permissions, $sidecar.sdkVersion) -ForegroundColor Green
@@ -324,11 +336,45 @@ $zipInfo = Get-Item -LiteralPath $zipPath
 $sha256 = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
 
 Write-Host "`n================ 交付摘要 ================" -ForegroundColor Cyan
-Write-Host ("  模组名称：{0} ({1} v{2})" -f $sidecar.name, $ModId, $asmVer)
-Write-Host ("  权限掩码：{0} | SDK：{1}" -f $sidecar.permissions, $sidecar.sdkVersion)
+Write-Host ("  模组名称  ：{0} ({1} v{2})" -f $sidecar.name, $ModId, $asmVer)
+Write-Host ("  一句话简介：{0}" -f $(if ([string]::IsNullOrWhiteSpace($sidecar.description)) { "(空)" } else { $sidecar.description }))
+Write-Host ("  权限掩码  ：{0} | SDK：{1}" -f $sidecar.permissions, $sidecar.sdkVersion)
 Write-Host ("  分发包路径：{0}" -f $zipPath)
 Write-Host ("  分发包体积：{0} KB ({1} bytes)" -f [Math]::Round($zipInfo.Length / 1KB, 1), $zipInfo.Length)
-Write-Host ("  SHA-256  ：{0}" -f $sha256)
+Write-Host ("  SHA-256   ：{0}" -f $sha256)
+
+$cfgSnapshotPath = Join-Path $modDir "config.json"
+if (Test-Path -LiteralPath $cfgSnapshotPath) {
+    try {
+        $cfgObj = Get-Content -LiteralPath $cfgSnapshotPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        $commentsProp = $cfgObj.PSObject.Properties["_comments"]
+        $commentsObj = if ($null -ne $commentsProp) { $commentsProp.Value } else { $null }
+        $cfgKeys = @($cfgObj.PSObject.Properties | Where-Object { $_.Name -ne "_comments" })
+        if ($cfgKeys.Count -gt 0) {
+            Write-Host "  配置展示名（发版前核对是否与 README 一致）：" -ForegroundColor Cyan
+            foreach ($prop in $cfgKeys) {
+                $k = $prop.Name
+                $valText = if ($null -eq $prop.Value) { "null" } elseif ($prop.Value -is [string]) { '"{0}"' -f $prop.Value } else { "$($prop.Value)" }
+                $zhLabel = ""
+                if ($null -ne $commentsObj -and $null -ne $commentsObj.PSObject.Properties[$k]) {
+                    $cVal = $commentsObj.PSObject.Properties[$k].Value
+                    if ($cVal -is [string]) {
+                        $zhLabel = $cVal
+                    } elseif ($null -ne $cVal -and $null -ne $cVal.PSObject.Properties["zh-Hans"]) {
+                        $zhLabel = [string]$cVal."zh-Hans"
+                    }
+                }
+                if ([string]::IsNullOrWhiteSpace($zhLabel)) {
+                    $zhLabel = "(未声明中文展示名)"
+                    $warnings.Add("config.json 配置项 '$k' 缺少 zh-Hans 中文展示名。")
+                }
+                Write-Host ("    - {0} = {1}  |  {2}" -f $k, $valText, $zhLabel)
+            }
+        }
+    } catch {
+        $warnings.Add("读取 config.json 配置展示名快照失败：$($_.Exception.Message)")
+    }
+}
 
 foreach ($w in $warnings) {
     Write-Host ("[WARN][Preflight] {0}" -f $w) -ForegroundColor Yellow

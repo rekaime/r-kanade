@@ -59,7 +59,10 @@
 ## 6. 开发脚手架、发版体检与提交门禁
 
 - **唯一真源与版本四处一致**：版本号、名称、权限与平台以 `mods/<ModId>/AssemblyInfo.cs` 为准，且须与 `<ModId>.csproj`（`<Version>`）、`ModEntry.Version`、`<ModId>.json` 保持完全一致；改动后运行 `apcsm sync mods\<ModId>` 同步 sidecar 与 `config.json`。
-- **玩家文案风格**：`config.json` 与模组 `README.md` 面向玩家撰写，简短直白自然，避免堆砌底层 RPC / 类名等工程术语。
+- **发版前玩家文案先审后落**（仅在准备正式发版 / 投稿 Forge 时触发，本地调试期不打扰；面向玩家说人话、简短自然，避免堆砌底层 RPC / 类名等工程术语）：
+  - **纯 Bugfix 小版**（无新功能、无配置变动）：先出 2~4 行 Forge 版本更新说明交由作者审改，确认后再发版。
+  - **功能更新版**（新增功能或改动配置）：先出 Forge 版本更新说明 + 变动配置项展示名清单（`ConfigDoc.Of` → `config.json`），并将 `README.md` 更新草稿直接写入文件供作者审改，确认后再 `apcsm sync` / 打包 / 投稿。
+  - **新 Mod 首发**：先出模组名与一句话简介（落盘 `AssemblyInfo.cs`、`ModEntry.Description` 与 Forge 简介）+ 全部配置展示名清单 + Forge 首发说明，并将 `README.md` 草稿直接写入 `mods/<ModId>/README.md` 供作者审改，确认后再同步落盘与投稿。
 - **Forge 网页投稿登录提示**：向 Forge 工坊（`https://forge.hiynet.com/submit`）投稿时若页面显示未登录，可先尝试点击右上角「登录」→「GitHub」以复用浏览器既有 GitHub 登录态；若仍需账号密码/二次验证再暂停交由用户手动完成（严禁在仓库保存任何登录态、Cookie 或 Token）。
 - **高频快捷命令**：
   - 核验游戏 Runtime IL / 调用点：`.\scripts\inspect-runtime.ps1 -Type <类型> [-Method <方法>]` / `-Callers <成员>`
