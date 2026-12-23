@@ -25,6 +25,14 @@ namespace FemmeSouleMoveMod
         public const float StretchYAmplitude = 0.11f;
         public const float SpeedPulseAmplitude = 0.35f;
         public const float HeadSwayDegAmplitude = 4.5f;
+        public const float DodgeOuterRadiusFactor = 1.65f;
+        public const float DodgeInnerRadiusFactor = 0.55f;
+        public const float DodgeRiseRate = 14.0f;
+        public const float DodgeFallRate = 3.2f;
+        public const float DodgeMaxCadenceMultiplier = 2.4f;
+        public const float PointerRimMarginPx = 6.0f;
+        public const float PointerRimMoveThresholdPx = 1.5f;
+        public const float PointerRimIdleTimeoutSec = 1.2f;
 
         private const float HalfPi = (float)(Math.PI * 0.5);
         private const float TwoPi = (float)(Math.PI * 2.0);
@@ -173,13 +181,128 @@ namespace FemmeSouleMoveMod
             return new WobbleSample(scaleX, scaleY, swayDeg, speedMul);
         }
 
-        public static float AdvanceStridePhase(float currentPhaseRad, float deltaTimeSec, float stridePeriodSec)
+        public static float AdvanceStridePhase(
+            float currentPhaseRad,
+            float deltaTimeSec,
+            float stridePeriodSec,
+            float cadenceMultiplier = 1f)
         {
             float dt = Clamp(SanitizeFinite(deltaTimeSec, 0f), 0f, 0.25f);
             float period = Clamp(SanitizeFinite(stridePeriodSec, 0.48f), 0.2f, 2.0f);
-            float next = SanitizeFinite(currentPhaseRad, 0f) + TwoPi * (dt / period);
+            float cadence = Clamp(SanitizeFinite(cadenceMultiplier, 1f), 1f, 3f);
+            float next = SanitizeFinite(currentPhaseRad, 0f) + TwoPi * ((dt * cadence) / period);
             float wrapped = next % TwoPi;
             return wrapped < 0f ? (wrapped + TwoPi) : wrapped;
+        }
+
+        public readonly struct DodgeSample
+        {
+            public readonly float SpeedMultiplier;
+            public readonly float CadenceMultiplier;
+
+            public DodgeSample(float speedMultiplier, float cadenceMultiplier)
+            {
+                SpeedMultiplier = speedMultiplier;
+                CadenceMultiplier = cadenceMultiplier;
+            }
+        }
+
+        /// <summary>
+        /// 计算贴图在视口内的视觉中心坐标（底边枢轴沿头顶法向偏移半个当前缩放高度）。
+        /// </summary>
+        public static void ComputeVisualCenter(
+            Pose pose,
+            float spriteHeight,
+            out float centerX,
+            out float centerY)
+        {
+            float halfH = 0.5f * Math.Max(0f, SanitizeFinite(spriteHeight, 0f)) * pose.ScaleY;
+            centerX = pose.X + halfH * pose.NormalX;
+            centerY = pose.Y + halfH * pose.NormalY;
+        }
+
+        /// <summary>
+        /// 根据鼠标与贴图视觉中心的距离计算躲避目标强度 [0, 1]（smoothstep 平滑过渡）。
+        /// </summary>
+        public static float ComputeDodgeTargetIntensity(
+            float mouseX,
+            float mouseY,
+            float visualCenterX,
+            float visualCenterY,
+            float spriteWidth)
+        {
+            if (float.IsNaN(mouseX) || float.IsInfinity(mouseX)
+                || float.IsNaN(mouseY) || float.IsInfinity(mouseY))
+            {
+                return 0f;
+            }
+
+            float sw = Math.Max(1f, SanitizeFinite(spriteWidth, 160f));
+            float outerR = sw * DodgeOuterRadiusFactor;
+            float innerR = sw * DodgeInnerRadiusFactor;
+
+            float dx = mouseX - visualCenterX;
+            float dy = mouseY - visualCenterY;
+            float distSq = dx * dx + dy * dy;
+            if (distSq >= outerR * outerR)
+                return 0f;
+            if (distSq <= innerR * innerR)
+                return 1f;
+
+            float dist = (float)Math.Sqrt(distSq);
+            float t = Clamp((outerR - dist) / Math.Max(1e-3f, outerR - innerR), 0f, 1f);
+            return t * t * (3f - 2f * t);
+        }
+
+        /// <summary>
+        /// 非对称指数平滑（靠近时快起惊慌、远离后柔和回落），与帧率无关。
+        /// </summary>
+        public static float StepDodgeIntensity(float currentIntensity, float targetIntensity, float deltaTimeSec)
+        {
+            float cur = Clamp(SanitizeFinite(currentIntensity, 0f), 0f, 1f);
+            float target = Clamp(SanitizeFinite(targetIntensity, 0f), 0f, 1f);
+            float dt = Clamp(SanitizeFinite(deltaTimeSec, 0f), 0f, 0.25f);
+            if (dt <= 0f)
+                return cur;
+
+            float rate = target > cur ? DodgeRiseRate : DodgeFallRate;
+            float alpha = 1f - (float)Math.Exp(-rate * dt);
+            float next = Clamp(cur + (target - cur) * alpha, 0f, 1f);
+            if (target <= 1e-4f && next < 0.002f)
+                return 0f;
+            return next;
+        }
+
+        /// <summary>
+        /// 按当前躲避强度与配置的最高加速倍率，换算移动速度倍率与同步步频倍率（亚线性封顶防鬼畜频闪）。
+        /// </summary>
+        public static DodgeSample EvaluateDodgeMultipliers(float intensity, float maxDodgeMultiplier)
+        {
+            float maxMul = Clamp(SanitizeFinite(maxDodgeMultiplier, 1f), 1f, 8f);
+            if (maxMul <= 1.001f)
+                return new DodgeSample(1f, 1f);
+
+            float k = Clamp(SanitizeFinite(intensity, 0f), 0f, 1f);
+            if (k <= 1e-4f)
+                return new DodgeSample(1f, 1f);
+
+            float speedMul = 1f + (maxMul - 1f) * k;
+            float maxCadence = Math.Min(DodgeMaxCadenceMultiplier, 1f + 0.55f * (float)Math.Sqrt(maxMul - 1f));
+            float cadenceMul = 1f + (maxCadence - 1f) * k;
+            return new DodgeSample(speedMul, cadenceMul);
+        }
+
+        /// <summary>
+        /// 过滤鼠标移出游戏窗口边缘后冻结在视口最外缘的幽灵光标（位于视口内部静止的鼠标仍保持有效，便于避让点击区）。
+        /// </summary>
+        public static bool IsPointerNearOuterRim(float pointerX, float pointerY, float viewportWidth, float viewportHeight)
+        {
+            float w = Math.Max(1f, SanitizeFinite(viewportWidth, 1920f));
+            float h = Math.Max(1f, SanitizeFinite(viewportHeight, 1080f));
+            return pointerX <= PointerRimMarginPx
+                || pointerX >= w - PointerRimMarginPx
+                || pointerY <= PointerRimMarginPx
+                || pointerY >= h - PointerRimMarginPx;
         }
 
         public static OrbitMetrics ComputeMetrics(OrbitSpec spec)

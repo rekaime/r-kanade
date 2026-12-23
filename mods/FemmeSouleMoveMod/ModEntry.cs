@@ -29,6 +29,11 @@ namespace FemmeSouleMoveMod
         private bool _orbitInitialized;
         private float _normalizedProgress;
         private float _stridePhaseRad;
+        private float _dodgeIntensity;
+        private bool _hasLastPointer;
+        private float _lastPointerX;
+        private float _lastPointerY;
+        private float _rimIdleSec;
         private bool _runtimeErrorLogged;
         private bool _assetFailedHalted;
         private bool _hostRetryExhausted;
@@ -36,7 +41,7 @@ namespace FemmeSouleMoveMod
         private float _hostRetryCooldownSec;
 
         public override string Name => "这是何物";
-        public override string Version => "1.0.0";
+        public override string Version => "1.1.0";
         public override string Author => "rekaime";
         public override string Description =>
             "让梵熏儿沿着游戏视口边缘缓慢绕圈探头移动，圆角转向无缝贴边，完全不拦截鼠标操作。";
@@ -53,6 +58,7 @@ namespace FemmeSouleMoveMod
             _renderer = new OverlayRenderer(Log);
             _orbitInitialized = false;
             _stridePhaseRad = 0f;
+            ResetDodgeState();
             ResetRetryState();
 
             if (_cfg.Enabled)
@@ -61,7 +67,7 @@ namespace FemmeSouleMoveMod
             }
 
             Log.Info(string.Format(
-                "这是何物 v{0} 已就绪（enabled={1}，方向={2}，速度={3:F0}px/s，倍率={4:F2}，圆角={5:F0}px，弹性={6:F2}，步频={7:F2}s）。",
+                "这是何物 v{0} 已就绪（enabled={1}，方向={2}，速度={3:F0}px/s，倍率={4:F2}，圆角={5:F0}px，弹性={6:F2}，步频={7:F2}s，躲避={8:F2}x）。",
                 Version,
                 _cfg.Enabled,
                 _cfg.Clockwise ? "顺时针" : "逆时针",
@@ -69,7 +75,8 @@ namespace FemmeSouleMoveMod
                 _cfg.Scale,
                 _cfg.CornerRadiusPx,
                 _cfg.WobbleStrength,
-                _cfg.StridePeriodSec));
+                _cfg.StridePeriodSec,
+                _cfg.MouseDodgeMultiplier));
         }
 
         public override void OnConfigChanged()
@@ -86,20 +93,27 @@ namespace FemmeSouleMoveMod
 
                 if (!_cfg.Enabled)
                 {
+                    ResetDodgeState();
                     _renderer?.Dispose();
                     Log.Info("配置已关闭「这是何物」，巡边浮层已即时移除。");
                     return;
                 }
 
+                if (_cfg.MouseDodgeMultiplier <= 1.001f)
+                {
+                    ResetDodgeState();
+                }
+
                 TryInitAndRenderOnce();
                 Log.Info(string.Format(
-                    "配置已热重载（方向={0}，速度={1:F0}px/s，倍率={2:F2}，圆角={3:F0}px，弹性={4:F2}，不透明度={5:F2}）。",
+                    "配置已热重载（方向={0}，速度={1:F0}px/s，倍率={2:F2}，圆角={3:F0}px，弹性={4:F2}，不透明度={5:F2}，躲避={6:F2}x）。",
                     _cfg.Clockwise ? "顺时针" : "逆时针",
                     _cfg.SpeedPxPerSec,
                     _cfg.Scale,
                     _cfg.CornerRadiusPx,
                     _cfg.WobbleStrength,
-                    _cfg.Opacity));
+                    _cfg.Opacity,
+                    _cfg.MouseDodgeMultiplier));
             }
             catch (Exception ex)
             {
@@ -145,10 +159,20 @@ namespace FemmeSouleMoveMod
 
         public override void OnUnload()
         {
+            ResetDodgeState();
             ResetRetryState();
             _renderer?.Dispose();
             _renderer = null;
             _orbitInitialized = false;
+        }
+
+        private void ResetDodgeState()
+        {
+            _dodgeIntensity = 0f;
+            _hasLastPointer = false;
+            _lastPointerX = 0f;
+            _lastPointerY = 0f;
+            _rimIdleSec = 0f;
         }
 
         private void ResetRetryState()
@@ -236,10 +260,15 @@ namespace FemmeSouleMoveMod
             }
             else if (dt > 0f)
             {
-                _stridePhaseRad = ViewportEdgeOrbit.AdvanceStridePhase(_stridePhaseRad, dt, _cfg.StridePeriodSec);
+                ViewportEdgeOrbit.DodgeSample dodge = EvaluateMouseDodge(spec, viewportWidth, viewportHeight, displayW, displayH, dt);
+                _stridePhaseRad = ViewportEdgeOrbit.AdvanceStridePhase(
+                    _stridePhaseRad,
+                    dt,
+                    _cfg.StridePeriodSec,
+                    dodge.CadenceMultiplier);
                 _normalizedProgress = ViewportEdgeOrbit.AdvanceProgress(
                     _normalizedProgress,
-                    speedPx,
+                    speedPx * dodge.SpeedMultiplier,
                     dt,
                     _cfg.Clockwise,
                     spec,
@@ -256,6 +285,62 @@ namespace FemmeSouleMoveMod
                 pose.ScaleX,
                 pose.ScaleY,
                 pose.FlipX);
+        }
+
+        private ViewportEdgeOrbit.DodgeSample EvaluateMouseDodge(
+            ViewportEdgeOrbit.OrbitSpec spec,
+            float viewportWidth,
+            float viewportHeight,
+            float displayW,
+            float displayH,
+            float dt)
+        {
+            if (_cfg.MouseDodgeMultiplier <= 1.001f)
+            {
+                if (_dodgeIntensity > 0f || _hasLastPointer)
+                {
+                    ResetDodgeState();
+                }
+                return new ViewportEdgeOrbit.DodgeSample(1f, 1f);
+            }
+
+            float targetIntensity = 0f;
+            if (_renderer.TryGetPointerCanvasPosition(viewportWidth, viewportHeight, out float mx, out float my))
+            {
+                bool nearRim = ViewportEdgeOrbit.IsPointerNearOuterRim(mx, my, viewportWidth, viewportHeight);
+                bool moved = !_hasLastPointer
+                    || Math.Abs(mx - _lastPointerX) >= ViewportEdgeOrbit.PointerRimMoveThresholdPx
+                    || Math.Abs(my - _lastPointerY) >= ViewportEdgeOrbit.PointerRimMoveThresholdPx;
+
+                _hasLastPointer = true;
+                _lastPointerX = mx;
+                _lastPointerY = my;
+
+                if (!nearRim || moved)
+                {
+                    _rimIdleSec = 0f;
+                }
+                else
+                {
+                    _rimIdleSec += dt;
+                }
+
+                // 忽略窗口边缘长时间静止的幽灵光标（鼠标拖出窗口外时 Stage.touchPosition 会冻结在离开边缘）
+                if (!nearRim || _rimIdleSec < ViewportEdgeOrbit.PointerRimIdleTimeoutSec)
+                {
+                    ViewportEdgeOrbit.Pose curPose = ViewportEdgeOrbit.Evaluate(spec, _normalizedProgress, _stridePhaseRad, _cfg.Clockwise);
+                    ViewportEdgeOrbit.ComputeVisualCenter(curPose, displayH, out float cx, out float cy);
+                    targetIntensity = ViewportEdgeOrbit.ComputeDodgeTargetIntensity(mx, my, cx, cy, displayW);
+                }
+            }
+            else
+            {
+                _hasLastPointer = false;
+                _rimIdleSec = 0f;
+            }
+
+            _dodgeIntensity = ViewportEdgeOrbit.StepDodgeIntensity(_dodgeIntensity, targetIntensity, dt);
+            return ViewportEdgeOrbit.EvaluateDodgeMultipliers(_dodgeIntensity, _cfg.MouseDodgeMultiplier);
         }
 
         private float ComputeSpriteAspectRatio()

@@ -467,6 +467,34 @@ try {
                 -and ($clampFn.Invoke($null, @([single]-10.0, [single]0.0, [single]300.0, [single]60.0)) -eq 0.0) `
                 -and ($clampFn.Invoke($null, @([single]999.0, [single]0.0, [single]300.0, [single]60.0)) -eq 300.0)
             Assert-True $sOk "ModConfigModel 浮点边界钳位与 NaN/Infinity 回退默认值"
+
+            # 7) 鼠标躲避纯逻辑：平滑距离衰减、步频亚线性封顶防频闪、关闭倍率=1 恒等与外缘幽灵光标识别
+            $computeCenter = $orbitType.GetMethod("ComputeVisualCenter")
+            $computeTarget = $orbitType.GetMethod("ComputeDodgeTargetIntensity")
+            $stepDodge = $orbitType.GetMethod("StepDodgeIntensity")
+            $evalDodge = $orbitType.GetMethod("EvaluateDodgeMultipliers")
+            $isRim = $orbitType.GetMethod("IsPointerNearOuterRim")
+            $centerArgs = [object[]]@($p0, [single]140.0, [single]0, [single]0)
+            [void]$computeCenter.Invoke($null, $centerArgs)
+            $vcx = [double]$centerArgs[2]; $vcy = [double]$centerArgs[3]
+            $tNear = [single]$computeTarget.Invoke($null, @([single]$vcx, [single]$vcy, [single]$vcx, [single]$vcy, [single]160.0))
+            $tMid = [single]$computeTarget.Invoke($null, @([single]($vcx + 176.0), [single]$vcy, [single]$vcx, [single]$vcy, [single]160.0))
+            $tFar = [single]$computeTarget.Invoke($null, @([single]($vcx + 400.0), [single]$vcy, [single]$vcx, [single]$vcy, [single]160.0))
+            $tNaN = [single]$computeTarget.Invoke($null, @([single]::NaN, [single]$vcy, [single]$vcx, [single]$vcy, [single]160.0))
+            $kUp = [single]$stepDodge.Invoke($null, @([single]0.0, [single]1.0, [single]0.1))
+            $kDown = [single]$stepDodge.Invoke($null, @([single]1.0, [single]0.0, [single]0.1))
+            $dOff = $evalDodge.Invoke($null, @([single]1.0, [single]1.0))
+            $dDef = $evalDodge.Invoke($null, @([single]1.0, [single]3.5))
+            $dMax = $evalDodge.Invoke($null, @([single]1.0, [single]8.0))
+            $rimEdge = [bool]$isRim.Invoke($null, @([single]2.0, [single]500.0, [single]1920.0, [single]1080.0))
+            $rimInside = [bool]$isRim.Invoke($null, @([single]120.0, [single]80.0, [single]1920.0, [single]1080.0))
+            $dodgeOk = ($tNear -eq 1.0) -and ($tMid -gt 0.1) -and ($tMid -lt 0.9) -and ($tFar -eq 0.0) -and ($tNaN -eq 0.0) `
+                -and ($kUp -gt (1.0 - $kDown)) `
+                -and ($dOff.SpeedMultiplier -eq 1.0) -and ($dOff.CadenceMultiplier -eq 1.0) `
+                -and ([Math]::Abs($dDef.SpeedMultiplier - 3.5) -lt 0.001) -and ($dDef.CadenceMultiplier -gt 1.7) -and ($dDef.CadenceMultiplier -lt 2.0) `
+                -and ([Math]::Abs($dMax.SpeedMultiplier - 8.0) -lt 0.001) -and ($dMax.CadenceMultiplier -le 2.401) `
+                -and $rimEdge -and (-not $rimInside)
+            Assert-True $dodgeOk "ViewportEdgeOrbit 鼠标躲避距离平滑、快起慢落、步频封顶与外缘幽灵光标识别"
         }
     }
 } finally {

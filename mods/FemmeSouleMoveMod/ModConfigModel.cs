@@ -11,6 +11,7 @@ namespace FemmeSouleMoveMod
         public const float DefaultWobbleStrength = 1.0f;
         public const float DefaultStridePeriodSec = 0.48f;
         public const float DefaultOpacity = 1.0f;
+        public const float DefaultMouseDodgeMultiplier = 3.5f;
 
         internal const int InternalSortingOrder = 900;
         internal const string InternalSpriteFile = "femme_soule.png";
@@ -25,6 +26,7 @@ namespace FemmeSouleMoveMod
         public float WobbleStrength { get; private set; } = DefaultWobbleStrength;
         public float StridePeriodSec { get; private set; } = DefaultStridePeriodSec;
         public float Opacity { get; private set; } = DefaultOpacity;
+        public float MouseDodgeMultiplier { get; private set; } = DefaultMouseDodgeMultiplier;
 
         [ModConfigDefaults]
         public static void PopulateDefaults(ModConfig cfg)
@@ -62,6 +64,10 @@ namespace FemmeSouleMoveMod
             cfg.SetDefault("opacity", DefaultOpacity, ConfigDoc.Of(
                 "不透明度：不那么透明的度（0.05 ~ 1.0）",
                 en: "Overall opacity (0.05..1.0)"));
+
+            cfg.SetDefault("mouseDodgeMultiplier", DefaultMouseDodgeMultiplier, ConfigDoc.Of(
+                "躲避鼠标：莫要挨起老娘！1.0 为关闭（1.0 ~ 8.0）",
+                en: "Speed multiplier when dodging nearby cursor (1.0..8.0, 1.0 disables)"));
         }
 
         public void LoadFrom(ModConfig cfg)
@@ -76,6 +82,7 @@ namespace FemmeSouleMoveMod
             StridePeriodSec = ClampFloat(cfg.GetFloat("stridePeriodSec", DefaultStridePeriodSec), 0.2f, 2.0f, DefaultStridePeriodSec);
             CornerRadiusPx = ClampFloat(cfg.GetFloat("cornerRadiusPx", DefaultCornerRadiusPx), 0f, 300f, DefaultCornerRadiusPx);
             Opacity = ClampFloat(cfg.GetFloat("opacity", DefaultOpacity), 0.05f, 1.0f, DefaultOpacity);
+            MouseDodgeMultiplier = ClampFloat(cfg.GetFloat("mouseDodgeMultiplier", DefaultMouseDodgeMultiplier), 1.0f, 8.0f, DefaultMouseDodgeMultiplier);
         }
 
         private static float ClampFloat(float v, float min, float max, float fallback)

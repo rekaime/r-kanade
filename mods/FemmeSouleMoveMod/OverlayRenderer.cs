@@ -137,6 +137,20 @@ namespace FemmeSouleMoveMod
             }
         }
 
+        public bool TryGetPointerCanvasPosition(float canvasWidth, float canvasHeight, out float pointerX, out float pointerY)
+        {
+            pointerX = 0f;
+            pointerY = 0f;
+            try
+            {
+                return ReadPointerCanvasPositionSafe(canvasWidth, canvasHeight, out pointerX, out pointerY);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
         public void ApplyTransform(
             float x,
             float y,
@@ -518,6 +532,47 @@ namespace FemmeSouleMoveMod
             width = r.width;
             height = r.height;
             return width > 1f && height > 1f;
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static bool ReadPointerCanvasPositionSafe(
+            float canvasWidth,
+            float canvasHeight,
+            out float pointerX,
+            out float pointerY)
+        {
+            pointerX = 0f;
+            pointerY = 0f;
+            if (canvasWidth <= 1f || canvasHeight <= 1f)
+                return false;
+
+            if (!Application.isFocused)
+                return false;
+
+            Stage stage = Stage.inst;
+            if (stage == null)
+                return false;
+
+            if (Stage.touchScreen && stage.touchCount <= 0)
+                return false;
+
+            float stageW = stage.width;
+            float stageH = stage.height;
+            if (stageW <= 1f || stageH <= 1f)
+                return false;
+
+            Vector2 pos = stage.touchPosition;
+            if (float.IsNaN(pos.x) || float.IsNaN(pos.y)
+                || pos.x < 0f || pos.x > stageW
+                || pos.y < 0f || pos.y > stageH)
+            {
+                return false;
+            }
+
+            // FairyGUI.Stage.touchPosition 原点在左上角（Y 向下），转换为与 uGUI Canvas 一致的左下角原点（Y 向上）
+            pointerX = (pos.x / stageW) * canvasWidth;
+            pointerY = (1f - (pos.y / stageH)) * canvasHeight;
+            return true;
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
