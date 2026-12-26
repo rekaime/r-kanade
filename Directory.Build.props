@@ -1,6 +1,7 @@
 <Project>
-  <!-- 允许开发者通过根目录 local.props 自定义本机游戏/工具箱目录（local.props 已加入 .gitignore） -->
+  <!-- 允许开发者通过根目录 local.props 自定义本机游戏/工具箱目录（local.props 已加入 .gitignore）；在 .worktree/<slug>/ 下自动回退主工作区 -->
   <Import Project="$(MSBuildThisFileDirectory)local.props" Condition="Exists('$(MSBuildThisFileDirectory)local.props')" />
+  <Import Project="$(MSBuildThisFileDirectory)..\..\local.props" Condition="!Exists('$(MSBuildThisFileDirectory)local.props') and Exists('$(MSBuildThisFileDirectory)..\..\local.props')" />
 
   <PropertyGroup>
     <RepoRoot>$(MSBuildThisFileDirectory)</RepoRoot>
@@ -11,14 +12,17 @@
 
     <AstralPartyToysDir Condition="'$(AstralPartyToysDir)' == ''">$(ASTRAL_PARTY_TOYS_DIR)</AstralPartyToysDir>
 
-    <!-- 优先使用工作区 refs/（通过 scripts/sync-refs.ps1 同步），未同步时自动回退到本机配置目录 -->
+    <!-- 优先使用工作区 refs/（通过 scripts/sync-refs.ps1 同步），在 .worktree/<slug>/ 下自动回退主工作区 refs/，未同步时再回退本机配置目录 -->
     <CesiumSdkDir Condition="'$(CesiumSdkDir)' == '' and Exists('$(RepoRoot)refs\sdk\CesiumLoader.SDK.dll')">$(RepoRoot)refs\sdk\</CesiumSdkDir>
+    <CesiumSdkDir Condition="'$(CesiumSdkDir)' == '' and Exists('$(RepoRoot)..\..\refs\sdk\CesiumLoader.SDK.dll')">$(RepoRoot)..\..\refs\sdk\</CesiumSdkDir>
     <CesiumSdkDir Condition="'$(CesiumSdkDir)' == '' and '$(AstralPartyGameDir)' != '' and Exists('$(AstralPartyGameDir)\AstralParty_ModLoader\sdk\CesiumLoader.SDK.dll')">$(AstralPartyGameDir)\AstralParty_ModLoader\sdk\</CesiumSdkDir>
 
     <GameRefsDir Condition="'$(GameRefsDir)' == '' and Exists('$(RepoRoot)refs\game\AstralParty.Runtime.dll')">$(RepoRoot)refs\game\</GameRefsDir>
+    <GameRefsDir Condition="'$(GameRefsDir)' == '' and Exists('$(RepoRoot)..\..\refs\game\AstralParty.Runtime.dll')">$(RepoRoot)..\..\refs\game\</GameRefsDir>
     <GameRefsDir Condition="'$(GameRefsDir)' == '' and '$(AstralPartyToysDir)' != '' and Exists('$(AstralPartyToysDir)\Protocol\AstralParty.Runtime.dll')">$(AstralPartyToysDir)\Protocol\</GameRefsDir>
 
     <CesiumAnalyzersPath Condition="'$(CesiumAnalyzersPath)' == '' and Exists('$(RepoRoot)refs\sdk\CesiumLoader.Analyzers.dll')">$(RepoRoot)refs\sdk\CesiumLoader.Analyzers.dll</CesiumAnalyzersPath>
+    <CesiumAnalyzersPath Condition="'$(CesiumAnalyzersPath)' == '' and Exists('$(RepoRoot)..\..\refs\sdk\CesiumLoader.Analyzers.dll')">$(RepoRoot)..\..\refs\sdk\CesiumLoader.Analyzers.dll</CesiumAnalyzersPath>
 
     <!-- 所有 CesiumLoader 模组统一编译目标与确定性构建选项 -->
     <LangVersion>latest</LangVersion>

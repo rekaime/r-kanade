@@ -47,6 +47,9 @@ astral-party-toys/
 # 0. 首次克隆或换机启用 Git 提交/推送审查钩子
 .\scripts\setup-hooks.ps1
 
+# 0.5 推荐从 main 切独立分支开发（主工作区有未提交改动或并行开发时统一放到 .worktree/<slug>/）
+git worktree add -b feat/my-mod .worktree/my-mod main
+
 # 1. 新建一个符合规范的模组骨架（自动加入 .sln 并同步 sidecar/config.json）
 .\scripts\new-mod.ps1 -ModId MyNewMod -Name "我的新模组" -Description "一句话说明用途"
 

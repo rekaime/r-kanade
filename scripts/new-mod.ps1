@@ -31,8 +31,28 @@ if ([string]::IsNullOrWhiteSpace($RepoRoot)) {
 
 if ([string]::IsNullOrWhiteSpace($SdkVersion)) {
     $SdkVersion = "4.4.0"
-    $sdkDll = Join-Path $RepoRoot "refs\sdk\CesiumLoader.SDK.dll"
-    if (Test-Path -LiteralPath $sdkDll) {
+    $sdkCandidates = New-Object System.Collections.Generic.List[string]
+    $sdkCandidates.Add((Join-Path $RepoRoot "refs\sdk\CesiumLoader.SDK.dll"))
+    $gitCmd = (Get-Command git -ErrorAction SilentlyContinue).Source
+    if (-not $gitCmd -and (Test-Path -LiteralPath "C:\Program Files\Git\cmd\git.exe")) { $gitCmd = "C:\Program Files\Git\cmd\git.exe" }
+    if ($gitCmd) {
+        $prevEap = $ErrorActionPreference
+        $ErrorActionPreference = "Continue"
+        try {
+            $commonGitDir = (& $gitCmd -C $RepoRoot rev-parse --git-common-dir 2>$null)
+            if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($commonGitDir)) {
+                $trimmed = $commonGitDir.Trim()
+                $resolvedGitDir = if ([System.IO.Path]::IsPathRooted($trimmed)) { [System.IO.Path]::GetFullPath($trimmed) } else { [System.IO.Path]::GetFullPath((Join-Path $RepoRoot $trimmed)) }
+                $mainRoot = Split-Path -Parent $resolvedGitDir
+                if (-not [string]::IsNullOrWhiteSpace($mainRoot)) {
+                    $sdkCandidates.Add((Join-Path $mainRoot "refs\sdk\CesiumLoader.SDK.dll"))
+                }
+            }
+        } catch {}
+        finally { $ErrorActionPreference = $prevEap }
+    }
+    $sdkDll = $sdkCandidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+    if (-not [string]::IsNullOrWhiteSpace($sdkDll)) {
         try {
             $vi = [System.Diagnostics.FileVersionInfo]::GetVersionInfo((Resolve-Path -LiteralPath $sdkDll).Path)
             $pvMatch = [regex]::Match([string]$vi.ProductVersion, '^(\d+\.\d+\.\d+)')

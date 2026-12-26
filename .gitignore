@@ -8,6 +8,10 @@ dist/
 # 本地引用程序集（游戏 DLL 与 SDK 不入库，由 scripts/sync-refs.ps1 或 local.props 提供）
 refs/
 
+# 本地隔离开发 worktree（不入库，由 git worktree add 自动创建）
+.worktree/
+.worktrees/
+
 # 运行时状态与用户本地配置/快照（绝不入库）
 state.json
 session.json

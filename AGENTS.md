@@ -58,9 +58,11 @@
 
 ## 6. 开发脚手架、发版工作流与提交门禁
 
+- **默认分支与 Worktree 隔离**：除纯只读调研或明确指定在当前分支修改外，新 Mod、功能迭代、Bugfix 与基建改造默认从最新 `main` 切分支（`feat/`、`fix/`、`chore/`、`docs/`），不在 `main` 上直接堆叠未完成开发；若主工作区存在未提交改动、当前不在 `main` 或需多任务并行，统一在仓库内 `.worktree/<slug>/`（单层目录名，不含 `/`）创建隔离 worktree（已加入 `.gitignore`，编译与脚本自动复用主仓 `local.props` / `refs/`），合入 `main` 后及时 `git worktree remove` 并清理临时分支。
 - **唯一真源与版本四处一致**：版本号、名称、权限与平台以 `mods/<ModId>/AssemblyInfo.cs` 为准，且须与 `<ModId>.csproj`（`<Version>`）、`ModEntry.Version`、`<ModId>.json` 保持完全一致；改动后运行 `apcsm sync mods\<ModId>` 同步 sidecar 与 `config.json`（修改既有默认值时可用 `preflight.ps1 -ResetConfig` 重建）。
 - **发版与 Forge 投稿流程（按需读取）**：正式发版、玩家文案分级审改、Forge 网页投稿（含 GitHub 登录态复用、查上一版审核意见、保护线上既有简介不覆盖）与代理排障，详见 [docs/RELEASE-WORKFLOW.md](docs/RELEASE-WORKFLOW.md)。
 - **高频快捷命令**：
+  - 创建隔离开发 worktree：`git worktree add -b <feat|fix|chore>/<slug> .worktree/<slug> main`（合入后 `git worktree remove .worktree/<slug>`）
   - 核验游戏 Runtime IL / 调用点：`.\scripts\inspect-runtime.ps1 -Type <类型> [-Method <方法>]` / `-Callers <成员>`
   - 新建模组骨架（自动对齐本机 `refs/sdk` 基线）：`.\scripts\new-mod.ps1 -ModId <ModId> -Name "<中文名>"`
   - 纯逻辑关键链路回归：`.\scripts\test-logic.ps1 [-Mods <ModId>]`

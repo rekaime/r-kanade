@@ -40,30 +40,65 @@ if ($targets.Count -eq 0) {
     exit 0
 }
 
-# 收集 SDK / 游戏程序集目录用于反射加载（仅加载托管元数据，不触碰 Unity 引擎调用）
-$probeDirs = New-Object System.Collections.Generic.List[string]
-foreach ($rel in @("refs\sdk", "refs\game")) {
-    $cand = Join-Path $repoRoot $rel
-    if (Test-Path -LiteralPath $cand) { $probeDirs.Add($cand) }
-}
-$localProps = Join-Path $repoRoot "local.props"
-if (Test-Path -LiteralPath $localProps) {
+function Resolve-MainRepoRoot {
+    param([string]$CurrentRoot)
+    $gitCmd = (Get-Command git -ErrorAction SilentlyContinue).Source
+    if (-not $gitCmd -and (Test-Path -LiteralPath "C:\Program Files\Git\cmd\git.exe")) {
+        $gitCmd = "C:\Program Files\Git\cmd\git.exe"
+    }
+    if ([string]::IsNullOrWhiteSpace($gitCmd)) { return $null }
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
     try {
-        [xml]$lp = Get-Content -LiteralPath $localProps -Raw -Encoding UTF8
-        $gNode = $lp.SelectSingleNode("//PropertyGroup/AstralPartyGameDir")
-        if ($gNode) {
-            $gDir = $gNode.InnerText.Trim()
-            foreach ($sub in @("AstralParty_ModLoader\sdk", "AstralParty_ModLoader\deps")) {
-                $cand = Join-Path $gDir $sub
-                if (Test-Path -LiteralPath $cand) { $probeDirs.Add($cand) }
+        $commonGitDir = (& $gitCmd -C $CurrentRoot rev-parse --git-common-dir 2>$null)
+        if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($commonGitDir)) {
+            $trimmed = $commonGitDir.Trim()
+            $resolvedGitDir = if ([System.IO.Path]::IsPathRooted($trimmed)) {
+                [System.IO.Path]::GetFullPath($trimmed)
+            } else {
+                [System.IO.Path]::GetFullPath((Join-Path $CurrentRoot $trimmed))
+            }
+            $mainRoot = Split-Path -Parent $resolvedGitDir
+            if (-not [string]::IsNullOrWhiteSpace($mainRoot) -and ($mainRoot.TrimEnd('\', '/') -ne $CurrentRoot.TrimEnd('\', '/'))) {
+                return $mainRoot
             }
         }
-        $tNode = $lp.SelectSingleNode("//PropertyGroup/AstralPartyToysDir")
-        if ($tNode) {
-            $pCand = Join-Path $tNode.InnerText.Trim() "Protocol"
-            if (Test-Path -LiteralPath $pCand) { $probeDirs.Add($pCand) }
-        }
     } catch {}
+    finally { $ErrorActionPreference = $prevEap }
+    return $null
+}
+
+# 收集 SDK / 游戏程序集目录用于反射加载（仅加载托管元数据，不触碰 Unity 引擎调用；兼容 git worktree 自动回退主工作区）
+$searchRoots = New-Object System.Collections.Generic.List[string]
+$searchRoots.Add($repoRoot)
+$mainRepoRoot = Resolve-MainRepoRoot -CurrentRoot $repoRoot
+if (-not [string]::IsNullOrWhiteSpace($mainRepoRoot)) { $searchRoots.Add($mainRepoRoot) }
+
+$probeDirs = New-Object System.Collections.Generic.List[string]
+foreach ($root in $searchRoots) {
+    foreach ($rel in @("refs\sdk", "refs\game")) {
+        $cand = Join-Path $root $rel
+        if ((Test-Path -LiteralPath $cand) -and -not $probeDirs.Contains($cand)) { $probeDirs.Add($cand) }
+    }
+    $localProps = Join-Path $root "local.props"
+    if (Test-Path -LiteralPath $localProps) {
+        try {
+            [xml]$lp = Get-Content -LiteralPath $localProps -Raw -Encoding UTF8
+            $gNode = $lp.SelectSingleNode("//PropertyGroup/AstralPartyGameDir")
+            if ($gNode) {
+                $gDir = $gNode.InnerText.Trim()
+                foreach ($sub in @("AstralParty_ModLoader\sdk", "AstralParty_ModLoader\deps")) {
+                    $cand = Join-Path $gDir $sub
+                    if ((Test-Path -LiteralPath $cand) -and -not $probeDirs.Contains($cand)) { $probeDirs.Add($cand) }
+                }
+            }
+            $tNode = $lp.SelectSingleNode("//PropertyGroup/AstralPartyToysDir")
+            if ($tNode) {
+                $pCand = Join-Path $tNode.InnerText.Trim() "Protocol"
+                if ((Test-Path -LiteralPath $pCand) -and -not $probeDirs.Contains($pCand)) { $probeDirs.Add($pCand) }
+            }
+        } catch {}
+    }
 }
 
 foreach ($dir in $probeDirs) {

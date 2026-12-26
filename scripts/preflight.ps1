@@ -71,10 +71,45 @@ function Get-JsonValueKind {
     return "object"
 }
 
+function Resolve-MainRepoRoot {
+    param([string]$CurrentRoot)
+    $gitCmd = (Get-Command git -ErrorAction SilentlyContinue).Source
+    if (-not $gitCmd -and (Test-Path -LiteralPath "C:\Program Files\Git\cmd\git.exe")) {
+        $gitCmd = "C:\Program Files\Git\cmd\git.exe"
+    }
+    if ([string]::IsNullOrWhiteSpace($gitCmd)) { return $null }
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        $commonGitDir = (& $gitCmd -C $CurrentRoot rev-parse --git-common-dir 2>$null)
+        if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($commonGitDir)) {
+            $trimmed = $commonGitDir.Trim()
+            $resolvedGitDir = if ([System.IO.Path]::IsPathRooted($trimmed)) {
+                [System.IO.Path]::GetFullPath($trimmed)
+            } else {
+                [System.IO.Path]::GetFullPath((Join-Path $CurrentRoot $trimmed))
+            }
+            $mainRoot = Split-Path -Parent $resolvedGitDir
+            if (-not [string]::IsNullOrWhiteSpace($mainRoot) -and ($mainRoot.TrimEnd('\', '/') -ne $CurrentRoot.TrimEnd('\', '/'))) {
+                return $mainRoot
+            }
+        }
+    } catch {}
+    finally { $ErrorActionPreference = $prevEap }
+    return $null
+}
+
+$mainRepoRoot = Resolve-MainRepoRoot -CurrentRoot $repoRoot
+
 function Try-GetLocalSdkVersion {
-    param([string]$RepoPath)
-    $sdkDll = Join-Path $RepoPath "refs\sdk\CesiumLoader.SDK.dll"
-    if (-not (Test-Path -LiteralPath $sdkDll)) { return $null }
+    param([string]$RepoPath, [string]$FallbackRepoPath = "")
+    $sdkCandidates = New-Object System.Collections.Generic.List[string]
+    $sdkCandidates.Add((Join-Path $RepoPath "refs\sdk\CesiumLoader.SDK.dll"))
+    if (-not [string]::IsNullOrWhiteSpace($FallbackRepoPath)) {
+        $sdkCandidates.Add((Join-Path $FallbackRepoPath "refs\sdk\CesiumLoader.SDK.dll"))
+    }
+    $sdkDll = $sdkCandidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+    if ([string]::IsNullOrWhiteSpace($sdkDll)) { return $null }
     try {
         $vi = [System.Diagnostics.FileVersionInfo]::GetVersionInfo((Resolve-Path -LiteralPath $sdkDll).Path)
         $m = [regex]::Match([string]$vi.ProductVersion, '^(\d+\.\d+\.\d+)')
@@ -160,7 +195,7 @@ if (Test-Path -LiteralPath $modReadmePath) {
 Write-Host ("  [OK] 版本一致：{0} v{1}（permissions={2}, sdk={3}）" -f $sidecar.name, $asmVer, $sidecar.permissions, $sidecar.sdkVersion) -ForegroundColor Green
 
 # 1b. 本机编译 SDK 基线与声明 SdkVersion 差距核对（不硬编码具体 API，通用防低版本声明越界）
-$localSdkVerStr = Try-GetLocalSdkVersion -RepoPath $repoRoot
+$localSdkVerStr = Try-GetLocalSdkVersion -RepoPath $repoRoot -FallbackRepoPath $mainRepoRoot
 if (-not [string]::IsNullOrWhiteSpace($localSdkVerStr) -and -not [string]::IsNullOrWhiteSpace($sidecar.sdkVersion)) {
     try {
         $declVer = [Version]$sidecar.sdkVersion
@@ -362,12 +397,20 @@ Write-Host "[7/7] 最近一次游戏日志抽查..." -ForegroundColor Cyan
 if ($CheckLogs) {
     if ([string]::IsNullOrWhiteSpace($GameDir)) { $GameDir = $env:ASTRAL_PARTY_GAME_DIR }
     if ([string]::IsNullOrWhiteSpace($GameDir)) {
-        $lpPath = Join-Path $repoRoot "local.props"
-        if (Test-Path -LiteralPath $lpPath) {
+        $lpCandidates = New-Object System.Collections.Generic.List[string]
+        $lpCandidates.Add((Join-Path $repoRoot "local.props"))
+        if (-not [string]::IsNullOrWhiteSpace($mainRepoRoot)) {
+            $lpCandidates.Add((Join-Path $mainRepoRoot "local.props"))
+        }
+        foreach ($lpPath in $lpCandidates) {
+            if (-not (Test-Path -LiteralPath $lpPath)) { continue }
             try {
                 [xml]$lpDoc = Get-Content -LiteralPath $lpPath -Raw -Encoding UTF8
                 $gNode = $lpDoc.SelectSingleNode("//PropertyGroup/AstralPartyGameDir")
-                if ($gNode) { $GameDir = $gNode.InnerText.Trim() }
+                if ($gNode -and -not [string]::IsNullOrWhiteSpace($gNode.InnerText)) {
+                    $GameDir = $gNode.InnerText.Trim()
+                    break
+                }
             } catch {}
         }
     }

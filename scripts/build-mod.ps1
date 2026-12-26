@@ -103,12 +103,33 @@ if (Test-Path $pkgCheckScript) {
 if ($Deploy) {
     if ([string]::IsNullOrWhiteSpace($GameDir)) { $GameDir = $env:ASTRAL_PARTY_GAME_DIR }
     if ([string]::IsNullOrWhiteSpace($GameDir)) {
-        $localPropsPath = Join-Path $repoRoot "local.props"
-        if (Test-Path $localPropsPath) {
+        $lpCandidates = New-Object System.Collections.Generic.List[string]
+        $lpCandidates.Add((Join-Path $repoRoot "local.props"))
+        $gitCmd = (Get-Command git -ErrorAction SilentlyContinue).Source
+        if (-not $gitCmd -and (Test-Path -LiteralPath "C:\Program Files\Git\cmd\git.exe")) { $gitCmd = "C:\Program Files\Git\cmd\git.exe" }
+        if ($gitCmd) {
+            $prevEap = $ErrorActionPreference
+            $ErrorActionPreference = "Continue"
             try {
-                [xml]$doc = Get-Content $localPropsPath -Raw -Encoding UTF8
+                $commonGitDir = (& $gitCmd -C $repoRoot rev-parse --git-common-dir 2>$null)
+                if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($commonGitDir)) {
+                    $trimmed = $commonGitDir.Trim()
+                    $resolvedGitDir = if ([System.IO.Path]::IsPathRooted($trimmed)) { [System.IO.Path]::GetFullPath($trimmed) } else { [System.IO.Path]::GetFullPath((Join-Path $repoRoot $trimmed)) }
+                    $mainRoot = Split-Path -Parent $resolvedGitDir
+                    if (-not [string]::IsNullOrWhiteSpace($mainRoot)) { $lpCandidates.Add((Join-Path $mainRoot "local.props")) }
+                }
+            } catch {}
+            finally { $ErrorActionPreference = $prevEap }
+        }
+        foreach ($localPropsPath in $lpCandidates) {
+            if (-not (Test-Path -LiteralPath $localPropsPath)) { continue }
+            try {
+                [xml]$doc = Get-Content -LiteralPath $localPropsPath -Raw -Encoding UTF8
                 $node = $doc.SelectSingleNode("//PropertyGroup/AstralPartyGameDir")
-                if ($node) { $GameDir = $node.InnerText.Trim() }
+                if ($node -and -not [string]::IsNullOrWhiteSpace($node.InnerText)) {
+                    $GameDir = $node.InnerText.Trim()
+                    break
+                }
             } catch {}
         }
     }
