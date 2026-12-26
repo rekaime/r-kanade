@@ -286,9 +286,11 @@ $stShatter = [Enum]::Parse($glassStageEnum, "Shattered003")
 
 $customGeoOk = $frHanna.CharPortrait.Visible -and $frHanna.CharLum.Visible -and $frHanna.CharShadow.Visible -and $frHanna.Frag001.Visible `
     -and ($frHanna.CharLum.Height -gt $frHanna.CharPortrait.Height) `
+    -and ($frHanna.CharLum.Alpha -gt 0.40) -and ($frHanna.CharLum.Alpha -le 0.56) `
     -and ($frHanna.CharShadow.CenterX -lt $frHanna.CharPortrait.CenterX) `
     -and $frSherry.CharPortrait.Visible -and $frSherry.CharLum.Visible -and $frSherry.CharShadow.Visible -and $frSherry.Frag001.Visible `
     -and ($frSherry.CharLum.Height -gt $frSherry.CharPortrait.Height) `
+    -and ($frSherry.CharLum.Alpha -gt 0.40) -and ($frSherry.CharLum.Alpha -le 0.56) `
     -and ($frSherry.CharShadow.CenterX -lt $frSherry.CharPortrait.CenterX) `
     -and ([Math]::Abs($frSherry.CharPortrait.Width - $frSherry.CharPortrait.Height) -lt 1.0) `
     -and (-not $frNone.CharPortrait.Visible) -and ($frNone.BgAlpha -eq 0.0) -and $noneSparklesCleared

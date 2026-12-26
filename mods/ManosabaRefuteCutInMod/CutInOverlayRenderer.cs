@@ -78,7 +78,7 @@ namespace ManosabaRefuteCutInMod
             "ema_",
             "shared_glass_lum",
             "ema_glass_kira",
-            new Color(1.000f, 0.760f, 1.000f, 1f),
+            new Color(0.949f, 0.682f, 0.933f, 1f),
             new Color(1.000f, 0.610f, 0.960f, 1f),
             new Color(1.000f, 0.920f, 1.000f, 1f));
 
@@ -86,7 +86,7 @@ namespace ManosabaRefuteCutInMod
             "hiro_",
             "hiro_glass_lum",
             "shared_glass_kira",
-            new Color(1.000f, 0.430f, 0.450f, 1f),
+            new Color(0.973f, 0.439f, 0.463f, 1f),
             new Color(1.000f, 0.280f, 0.320f, 1f),
             new Color(1.000f, 0.820f, 0.840f, 1f));
 
@@ -94,7 +94,7 @@ namespace ManosabaRefuteCutInMod
             "hanna_",
             "shared_glass_lum",
             "shared_glass_kira",
-            new Color(0.700f, 1.000f, 0.380f, 1f),
+            new Color(0.635f, 0.831f, 0.424f, 1f),
             new Color(0.682f, 0.918f, 0.424f, 1f),
             new Color(1.000f, 0.984f, 0.894f, 1f));
 
@@ -102,7 +102,7 @@ namespace ManosabaRefuteCutInMod
             "sherry_",
             "shared_glass_lum",
             "shared_glass_kira",
-            new Color(0.380f, 0.760f, 1.000f, 1f),
+            new Color(0.431f, 0.714f, 0.949f, 1f),
             new Color(0.424f, 0.776f, 1.000f, 1f),
             new Color(1.000f, 0.957f, 0.839f, 1f));
 

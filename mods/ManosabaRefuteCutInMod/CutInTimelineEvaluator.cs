@@ -335,7 +335,7 @@ namespace ManosabaRefuteCutInMod
             float rootX = -1.043f + charDx;
             float rootY = -2.051f;
 
-            // 2. Character Luminescence (-100)
+            // 2. Character Luminescence (-100) — soft zero-plateau optical glow (peak 0.55 avoids chalky cutout border over bright battle board)
             if (charAlpha > 0.002f)
             {
                 state.CharLum = MakePose(
@@ -343,7 +343,7 @@ namespace ManosabaRefuteCutInMod
                     rootY + geo.LumOffsetY,
                     geo.LumW,
                     geo.LumH,
-                    charAlpha * 0.75f,
+                    charAlpha * 0.55f,
                     0f,
                     ppw);
             }
