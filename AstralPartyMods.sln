@@ -12,6 +12,8 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "PveSelectEnhanceMod", "mods
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "FemmeSouleMoveMod", "mods\FemmeSouleMoveMod\FemmeSouleMoveMod.csproj", "{AF3D3B4E-87C5-4A04-B36B-D7F9891FA5B8}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "ManosabaRefuteCutInMod", "mods\ManosabaRefuteCutInMod\ManosabaRefuteCutInMod.csproj", "{8C666732-213C-4707-9DEA-EDD037C13DA0}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -34,6 +36,10 @@ Global
 		{AF3D3B4E-87C5-4A04-B36B-D7F9891FA5B8}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{AF3D3B4E-87C5-4A04-B36B-D7F9891FA5B8}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{AF3D3B4E-87C5-4A04-B36B-D7F9891FA5B8}.Release|Any CPU.Build.0 = Release|Any CPU
+		{8C666732-213C-4707-9DEA-EDD037C13DA0}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{8C666732-213C-4707-9DEA-EDD037C13DA0}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{8C666732-213C-4707-9DEA-EDD037C13DA0}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{8C666732-213C-4707-9DEA-EDD037C13DA0}.Release|Any CPU.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
@@ -43,5 +49,6 @@ Global
 		{C83A4E19-5B27-4F92-8D14-3A6E91C2B202} = {9D6B5F27-5E5E-4C16-9D38-2C4B0C20A001}
 		{D94F7B28-6C31-4E85-9F21-5B7D82E4C303} = {9D6B5F27-5E5E-4C16-9D38-2C4B0C20A001}
 		{AF3D3B4E-87C5-4A04-B36B-D7F9891FA5B8} = {9D6B5F27-5E5E-4C16-9D38-2C4B0C20A001}
+		{8C666732-213C-4707-9DEA-EDD037C13DA0} = {9D6B5F27-5E5E-4C16-9D38-2C4B0C20A001}
 	EndGlobalSection
 EndGlobal
