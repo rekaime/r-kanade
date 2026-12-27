@@ -9,6 +9,7 @@ namespace PveSelectEnhanceMod
         public const int DefaultMonsterCountThreshold = 5;
         public const string DefaultCategoryNameColorHex = "";
         public const string DefaultCategoryStrokeColorHex = "#BE185D";
+        public const bool DefaultBoardSelectOnlyWhenHidden = false;
 
         public bool Enabled { get; private set; } = true;
         public bool EnableMonsterGrouping { get; private set; } = true;
@@ -16,7 +17,7 @@ namespace PveSelectEnhanceMod
         public string CategoryNameColorHex { get; private set; } = DefaultCategoryNameColorHex;
         public string CategoryNameStrokeColorHex { get; private set; } = DefaultCategoryStrokeColorHex;
         public bool EnableBoardClickSelect { get; private set; } = true;
-        public bool BoardSelectOnlyWhenHidden { get; private set; } = true;
+        public bool BoardSelectOnlyWhenHidden { get; private set; } = DefaultBoardSelectOnlyWhenHidden;
         public bool BoardSelectAutoShowWindow { get; private set; } = true;
 
         /// <summary>
@@ -71,9 +72,9 @@ namespace PveSelectEnhanceMod
                 "【棋盘点选】选怪时允许直接点击棋盘上的怪物",
                 en: "[Board Click] Allow clicking monsters directly on the 3D board during selection"));
 
-            cfg.SetDefault("boardSelectOnlyWhenHidden", true, ConfigDoc.Of(
-                "【棋盘点选】仅在隐藏选怪列表看棋盘时显示外描线并允许点选",
-                en: "[Board Click] Show outlines and allow board clicking only when the target bar is hidden"));
+            cfg.SetDefault("boardSelectOnlyWhenHidden", DefaultBoardSelectOnlyWhenHidden, ConfigDoc.Of(
+                "【棋盘点选】仅在隐藏选怪列表时启用描边与点选",
+                en: "[Board Click] Enable board outline and clicking only while the target bar is hidden"));
 
             cfg.SetDefault("boardSelectAutoShowWindow", true, ConfigDoc.Of(
                 "【棋盘点选】棋盘点选怪物后自动恢复显示选怪框并高亮该目标",
@@ -90,7 +91,7 @@ namespace PveSelectEnhanceMod
             CategoryNameColorHex = cfg.GetString("categoryNameColorHex", DefaultCategoryNameColorHex) ?? string.Empty;
             CategoryNameStrokeColorHex = cfg.GetString("categoryNameStrokeColorHex", DefaultCategoryStrokeColorHex) ?? string.Empty;
             EnableBoardClickSelect = cfg.GetBool("enableBoardClickSelect", true);
-            BoardSelectOnlyWhenHidden = cfg.GetBool("boardSelectOnlyWhenHidden", true);
+            BoardSelectOnlyWhenHidden = cfg.GetBool("boardSelectOnlyWhenHidden", DefaultBoardSelectOnlyWhenHidden);
             BoardSelectAutoShowWindow = cfg.GetBool("boardSelectAutoShowWindow", true);
 
             if (TryParseHex6(CategoryNameColorHex, out string normName, out byte nr, out byte ng, out byte nb))

@@ -5,7 +5,7 @@
   "categoryNameStrokeColorHex": "#BE185D",
   "categoryNameColorHex": "",
   "enableBoardClickSelect": true,
-  "boardSelectOnlyWhenHidden": true,
+  "boardSelectOnlyWhenHidden": false,
   "boardSelectAutoShowWindow": true,
   "_comments": {
     "enabled": {
@@ -33,8 +33,8 @@
       "en": "[Board Click] Allow clicking monsters directly on the 3D board during selection"
     },
     "boardSelectOnlyWhenHidden": {
-      "zh-Hans": "【棋盘点选】仅在隐藏选怪列表看棋盘时显示外描线并允许点选",
-      "en": "[Board Click] Show outlines and allow board clicking only when the target bar is hidden"
+      "zh-Hans": "【棋盘点选】仅在隐藏选怪列表时启用描边与点选",
+      "en": "[Board Click] Enable board outline and clicking only while the target bar is hidden"
     },
     "boardSelectAutoShowWindow": {
       "zh-Hans": "【棋盘点选】棋盘点选怪物后自动恢复显示选怪框并高亮该目标",

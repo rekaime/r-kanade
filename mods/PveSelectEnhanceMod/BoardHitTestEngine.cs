@@ -4,6 +4,113 @@ using System.Collections.Generic;
 namespace PveSelectEnhanceMod
 {
     /// <summary>
+    /// 棋盘候选怪物的视觉状态（零 Unity 依赖，便于纯逻辑回归测试）。
+    /// </summary>
+    internal enum BoardTargetVisualState
+    {
+        None = 0,
+        Eligible = 1,
+        Selected = 2,
+        Hovered = 3,
+        HoveredSelected = 4
+    }
+
+    /// <summary>
+    /// 原生轮廓控制器（CharacterOutlineController）的所有权同步动作。
+    /// </summary>
+    internal enum OutlineSyncAction
+    {
+        None = 0,
+        ApplyState = 1,
+        ClearOutline = 2,
+        ReleaseOwnershipOnly = 3
+    }
+
+    /// <summary>
+    /// 轮廓所有权与异步加载竞态纯决策策略（零 Unity 依赖）：
+    /// - 当原生 MarkManager 已标记目标（nativeMarked == true）时，模组主动让权，绝不覆写或清除原生高亮；
+    /// - 当 SetOutline(true, ...) 首次异步加载材质期间发生离场、隐藏、开启原生标记或关闭开关时，
+    ///   回调落地立刻判定为 ClearOutline 同步清零，彻底封死异步残留轮廓；
+    /// - 当加载期间目标状态已变更（如 Eligible -> Hovered / Selected），回调落地立即补刷最新状态。
+    /// </summary>
+    internal static class BoardOutlinePolicy
+    {
+        public static BoardTargetVisualState ResolveVisualState(bool isHovered, bool isSelected)
+        {
+            if (isHovered)
+                return isSelected ? BoardTargetVisualState.HoveredSelected : BoardTargetVisualState.Hovered;
+            return isSelected ? BoardTargetVisualState.Selected : BoardTargetVisualState.Eligible;
+        }
+
+        public static OutlineSyncAction DecideSyncAction(
+            bool shouldShow,
+            bool nativeMarked,
+            bool modOwnsOutline,
+            bool loadInFlight,
+            BoardTargetVisualState appliedState,
+            BoardTargetVisualState desiredState)
+        {
+            if (nativeMarked)
+                return modOwnsOutline ? OutlineSyncAction.ReleaseOwnershipOnly : OutlineSyncAction.None;
+
+            if (!shouldShow || desiredState == BoardTargetVisualState.None)
+                return modOwnsOutline ? OutlineSyncAction.ClearOutline : OutlineSyncAction.None;
+
+            if (loadInFlight)
+                return OutlineSyncAction.None;
+
+            if (modOwnsOutline && appliedState == desiredState)
+                return OutlineSyncAction.None;
+
+            return OutlineSyncAction.ApplyState;
+        }
+
+        public static OutlineSyncAction DecideAsyncCompletionAction(
+            int expectedSessionVersion,
+            int currentSessionVersion,
+            bool sessionActiveVisible,
+            bool nativeMarked,
+            bool modOwnsOutline,
+            BoardTargetVisualState desiredState,
+            int expectedOpVersion,
+            int currentOpVersion)
+        {
+            if (nativeMarked)
+                return OutlineSyncAction.ReleaseOwnershipOnly;
+
+            if (expectedSessionVersion != currentSessionVersion
+                || !sessionActiveVisible
+                || !modOwnsOutline
+                || desiredState == BoardTargetVisualState.None)
+            {
+                return OutlineSyncAction.ClearOutline;
+            }
+
+            if (expectedOpVersion != currentOpVersion)
+                return OutlineSyncAction.ApplyState;
+
+            return OutlineSyncAction.None;
+        }
+
+        public static bool IsFullscreenNonInteractiveBackdrop(
+            bool isDirectChildOfView,
+            bool isPureGraphic,
+            bool isInteractiveControl,
+            float elemWidth,
+            float elemHeight,
+            float rootWidth,
+            float rootHeight)
+        {
+            if (!isDirectChildOfView || !isPureGraphic || isInteractiveControl)
+                return false;
+            if (rootWidth <= 1f || rootHeight <= 1f)
+                return false;
+
+            return elemWidth >= rootWidth * 0.8f && elemHeight >= rootHeight * 0.8f;
+        }
+    }
+
+    /// <summary>
     /// 纯托管棋盘投影命中与防拖镜头判定内核（零 Unity / FairyGUI 依赖）：
     /// 1) 区分轻点选怪与拖拽视角（位移阈值）；
     /// 2) 对投影后的 2D 候选外包框做命中检测，多怪重叠时优先命中离镜头最近的目标（深度接近时取框中心最近者）；
@@ -33,7 +140,9 @@ namespace PveSelectEnhanceMod
 
         public static bool IsClickNotDrag(float downX, float downY, float upX, float upY, float maxDragPixels = 8f)
         {
-            if (maxDragPixels < 0f) maxDragPixels = 0f;
+            if (float.IsNaN(downX) || float.IsNaN(downY) || float.IsNaN(upX) || float.IsNaN(upY))
+                return false;
+            if (maxDragPixels < 0f || float.IsNaN(maxDragPixels)) maxDragPixels = 0f;
             float dx = upX - downX;
             float dy = upY - downY;
             return (dx * dx + dy * dy) <= (maxDragPixels * maxDragPixels);
@@ -72,7 +181,7 @@ namespace PveSelectEnhanceMod
 
         public static int PickCandidateAt(float pointX, float pointY, IList<ProjectedTargetRect> targets)
         {
-            if (targets == null || targets.Count == 0)
+            if (targets == null || targets.Count == 0 || float.IsNaN(pointX) || float.IsNaN(pointY))
                 return -1;
 
             int bestCandidate = -1;

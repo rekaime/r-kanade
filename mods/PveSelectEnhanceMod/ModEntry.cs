@@ -31,11 +31,12 @@ namespace PveSelectEnhanceMod
     }
 
     /// <summary>
-    /// PVE 对局选择增强 v1.0.3（怪物选框原地折叠 + 扇形叠影类别卡 + 左上角绝对定位返回动画）：
-    /// 1) 怪物贴图克隆与左倾 15° 小怪均使用游戏原生 UI.TextureLoader（Addressables 加载链），返回箭头使用独立基础 GLoader 并在销毁前显式解绑共享纹理；
+    /// PVE 对局选择增强 v1.1.0（怪物选框原地折叠 + 扇形叠影类别卡 + 棋盘直点选怪与原版同款轮廓高亮）：
+    /// 1) 怪物贴图克隆与左倾 15° 小怪均使用游戏原生 UI.TextureLoader（Addressables 加载链），返回箭头使用独立基础 GLoader 并在销毁前显式解绑并销毁底层原生纹理；
     /// 2) 仅对 CharacterType.Monster 按 HeroId 折叠，非怪物条目（如友方角色）永不误折叠，观战/回放模式自动放行；
     /// 3) 不干预二级 DisplayList 的宽高、边距、对齐与原版滚动箭头，彻底沿用游戏原生居中与拖拽滚动；返回按钮以 absolute 定位在选框左上外沿并带向左上旋转缩放弹出动画；
-    /// 4) 订阅游戏 Core.Scene.SceneManager.currentType 实时感知战斗场景切换（大厅零轮询开销），并缓存窗口实例消除局内空闲每帧反射。
+    /// 4) 棋盘点选复用 CharacterOutlineController 与 "Character" 射线，仅在战斗选怪可交互态生效，开启原生标记光标/离场/关开关即时精确还原；
+    /// 5) 订阅游戏 Core.Scene.SceneManager.currentType 实时感知战斗场景切换（大厅零轮询开销），并缓存窗口实例消除局内空闲每帧反射。
     /// </summary>
     public sealed class PveSelectEnhanceController : ModBase
     {
@@ -56,7 +57,7 @@ namespace PveSelectEnhanceMod
         public override string Version => "1.1.0";
         public override string Author => "rekaime";
         public override string Description =>
-            "突击门、EX 技能、效果牌等触发怪物选框时按怪物种类原地折叠；同类多只怪以扇形叠影与自定义颜色展示，单只怪不折叠。";
+            "突击门、EX 技能、效果牌等触发怪物选框时支持按怪物种类原地折叠，并可在棋盘上直接悬停高亮与点选目标。";
 
         private sealed class TitleStyleSnapshot
         {
@@ -107,6 +108,7 @@ namespace PveSelectEnhanceMod
         }
 
         private readonly GroupConfig _cfg = new GroupConfig();
+        private readonly HashSet<long> _selectedIdsScratch = new HashSet<long>();
         private readonly EventCallback0 _onWindowRemovedCallback;
         private readonly EventCallback0 _onRealButtonPostClickCallback;
         private readonly EventCallback0 _onHideControllerChangedCallback;
@@ -138,17 +140,26 @@ namespace PveSelectEnhanceMod
 
         public override void OnInitialize()
         {
-            GroupConfig.PopulateDefaults(Config);
-            _cfg.LoadFrom(Config);
+            if (Config != null)
+            {
+                GroupConfig.PopulateDefaults(Config);
+                Config.SaveIfDirty();
+                _cfg.LoadFrom(Config);
+            }
             _updateErrorLogged = false;
             _boardSelector = new BoardClickSelector(Log, OnBoardCandidateClicked, () => ReadSelectedPlayerIds(_activeWindow));
 
-            bool subscribed = EnsureSceneTypeSubscribed();
-            if (!subscribed)
-            {
-                _inBattleScene = IsBattleScene();
-            }
             Context?.RegisterCleanup(UnsubscribeSceneType);
+
+            bool subscribed = false;
+            if (_cfg.Enabled)
+            {
+                subscribed = EnsureSceneTypeSubscribed();
+                if (!subscribed)
+                {
+                    _inBattleScene = IsBattleScene();
+                }
+            }
 
             Log.Info(string.Format(
                 "PVE 对局选择增强 v{0} 已就绪（enabled={1}，怪物折叠={2}[阈值={3}，描边色={4}，字色={5}]，棋盘点选={6}[仅隐藏态={7}，点选自动弹回={8}]，场景订阅={9}）。",
@@ -168,17 +179,39 @@ namespace PveSelectEnhanceMod
         {
             try
             {
-                _cfg.LoadFrom(Config);
+                if (Config != null)
+                {
+                    GroupConfig.PopulateDefaults(Config);
+                    Config.SaveIfDirty();
+                    _cfg.LoadFrom(Config);
+                }
+
+                _updateErrorLogged = false;
+                _boardSelector?.ResetErrorState();
 
                 if (!_cfg.Enabled)
                 {
+                    UnsubscribeSceneType();
                     if (_session != null)
                     {
                         CleanupSession(restoreOriginalToNativeList: true);
                         Log.Info("配置已关闭模组，当前选择列表已立即恢复为原版平铺视图。");
                     }
                     CleanupBoardSelector();
+                    DetachWindowHook();
+                    _lastSeenRenderer = null;
+                    _inBattleScene = false;
+                    UnloadBackArrowTexture();
                     return;
+                }
+
+                if (_subscribedSceneManager == null)
+                {
+                    bool subscribed = EnsureSceneTypeSubscribed();
+                    if (!subscribed)
+                    {
+                        _inBattleScene = IsBattleScene();
+                    }
                 }
 
                 // 棋盘点选子开关热重载
@@ -188,9 +221,11 @@ namespace PveSelectEnhanceMod
                 }
                 else if (_boardSelector != null && !_boardSelector.HasSession &&
                          _activeWindow != null && !_activeWindow.isDisposed && _activeWindow.isShowing &&
-                         _activeView != null && _activeCandidates != null && _activeCandidates.Count > 0)
+                         _activeView != null && _activeNativeList != null && !_activeNativeList.isDisposed && _activeNativeList.touchable &&
+                         _activeCandidates != null && _activeCandidates.Count > 0)
                 {
-                    _boardSelector.Attach(_activeWindow, _activeView, _activeCandidates, _activeCandidates[0].Button, _cfg.BoardSelectOnlyWhenHidden);
+                    _boardSelector.Attach(_activeWindow, _activeView, _activeCandidates, _cfg.BoardSelectOnlyWhenHidden);
+                    _boardSelector.Tick(_cfg.BoardSelectOnlyWhenHidden, _activeNativeList.touchable);
                 }
 
                 // 怪物折叠子开关热重载
@@ -203,6 +238,7 @@ namespace PveSelectEnhanceMod
                         _lastSeenRenderer = keepRenderer;
                         Log.Info("已关闭「怪物折叠」子开关，当前选择列表已即时恢复原版平铺。");
                     }
+                    UnloadBackArrowTexture();
                     return;
                 }
 
@@ -235,6 +271,9 @@ namespace PveSelectEnhanceMod
 
         public override void OnSceneLoaded(UnityEngine.SceneManagement.Scene scene, LoadSceneMode mode)
         {
+            if (!_cfg.Enabled)
+                return;
+
             EnsureSceneTypeSubscribed();
             if (mode == LoadSceneMode.Single)
             {
@@ -402,7 +441,8 @@ namespace PveSelectEnhanceMod
 
             if (_cfg.EnableBoardClickSelect && _boardSelector != null && _boardSelector.HasSession)
             {
-                _boardSelector.Tick(_cfg.BoardSelectOnlyWhenHidden);
+                // 突击门 RPC 期间 list_Monster.touchable 会短暂置为 false；仅暂停交互与清轮廓，不永久 Detach
+                _boardSelector.Tick(_cfg.BoardSelectOnlyWhenHidden, nativeList.touchable);
             }
 
             ListItemRenderer renderer = nativeList.itemRenderer;
@@ -463,26 +503,44 @@ namespace PveSelectEnhanceMod
 
         private void OnBoardCandidateClicked(BoardClickSelector.CandidateItem candidate)
         {
-            if (candidate == null || candidate.Button == null || candidate.Button.isDisposed)
+            if (candidate == null || candidate.Button == null || candidate.Button.isDisposed || !candidate.Button.touchable)
+                return;
+            if (_activeWindow == null || _activeWindow.isDisposed || !_activeWindow.isShowing)
+                return;
+            if (_activeNativeList == null || _activeNativeList.isDisposed || !_activeNativeList.touchable)
                 return;
 
             try
             {
+                bool wasSelected = ReadSelectedPlayerIds(_activeWindow).Contains(candidate.PlayerId);
+
                 // 1) 直接复用原版按钮点击回调，走游戏原生 ChooseTarget 选中/取消选中、切镜头与多选上限逻辑
                 candidate.Button.onClick.Call();
 
-                // 2) 若当前处于折叠会话，自动同步角标并定位到该怪所在视图（多怪组自动展开二级列表并滚入视野高亮）
+                bool isNowSelected = ReadSelectedPlayerIds(_activeWindow).Contains(candidate.PlayerId);
+
+                // 2) 若当前处于折叠会话，自动同步角标并定位到该怪所在视图（仅怪物多怪组展开二级列表并滚入视野高亮）
                 if (_session != null && _session.DisplayList != null && !_session.DisplayList.isDisposed)
                 {
                     RefreshCategorySelectionBadges(_session);
 
-                    MonsterGroupingEngine.MonsterGroup group = FindGroup(_session.Plan, candidate.HeroId);
-                    if (group != null && group.IsMulti)
+                    bool enteredMultiGroup = false;
+                    if (candidate.IsMonster)
                     {
-                        if (!_session.CurrentCategoryHeroId.HasValue || _session.CurrentCategoryHeroId.Value != candidate.HeroId)
+                        MonsterGroupingEngine.MonsterGroup group = FindGroup(_session.Plan, candidate.HeroId);
+                        if (group != null && group.IsMulti)
                         {
-                            EnterCategory(candidate.HeroId);
+                            enteredMultiGroup = true;
+                            if (!_session.CurrentCategoryHeroId.HasValue || _session.CurrentCategoryHeroId.Value != candidate.HeroId)
+                            {
+                                EnterCategory(candidate.HeroId);
+                            }
                         }
+                    }
+
+                    if (!enteredMultiGroup && !_session.IsInOverview)
+                    {
+                        ReturnToOverview();
                     }
 
                     int childIdx = _session.DisplayList.GetChildIndex(candidate.Button);
@@ -501,8 +559,10 @@ namespace PveSelectEnhanceMod
                     }
                 }
 
-                // 3) 若之前处于隐藏看棋盘状态且开启了自动弹回，立即恢复显示怪物选框，留给玩家核对后点「确认」
-                if (_cfg.BoardSelectAutoShowWindow && _activeView != null && _activeView.Hide != null && _activeView.Hide.selectedIndex != 0)
+                // 3) 仅在新选中目标且之前处于隐藏看棋盘状态时，按配置自动恢复显示选怪框，留给玩家核对后点「确认」
+                if (isNowSelected && !wasSelected
+                    && _cfg.BoardSelectAutoShowWindow
+                    && _activeView != null && _activeView.Hide != null && _activeView.Hide.selectedIndex != 0)
                 {
                     _activeView.Hide.selectedIndex = 0;
                 }
@@ -510,7 +570,7 @@ namespace PveSelectEnhanceMod
                 string label = string.IsNullOrWhiteSpace(candidate.OrdinText)
                     ? candidate.DisplayName
                     : (candidate.DisplayName + " " + candidate.OrdinText);
-                Log.Info("棋盘直点选中目标：" + label + "。");
+                Log.Info((isNowSelected ? "棋盘直点选中目标：" : "棋盘直点取消选中目标：") + label + "。");
             }
             catch (Exception ex)
             {
@@ -618,16 +678,16 @@ namespace PveSelectEnhanceMod
                 });
             }
 
-            // 共享同一份合法候选源：独立挂载棋盘直点选怪（无论怪物折叠子开关是否开启、是否达到折叠阈值均生效）
+            // 共享同一份合法候选源：仅当原生列表允许选目标（nativeList.touchable，排除 targetCount<=0 只读预览）时挂载棋盘直点选怪
             _activeWindow = window;
             _activeView = view;
             _activeNativeList = nativeList;
             _activeCandidates = candidates;
 
-            if (_cfg.EnableBoardClickSelect && _boardSelector != null && originalButtons.Count > 0)
+            if (_cfg.EnableBoardClickSelect && _boardSelector != null && nativeList.touchable && originalButtons.Count > 0)
             {
-                _boardSelector.Attach(window, view, candidates, originalButtons[0], _cfg.BoardSelectOnlyWhenHidden);
-                _boardSelector.Tick(_cfg.BoardSelectOnlyWhenHidden);
+                _boardSelector.Attach(window, view, candidates, _cfg.BoardSelectOnlyWhenHidden);
+                _boardSelector.Tick(_cfg.BoardSelectOnlyWhenHidden, nativeList.touchable);
             }
 
             if (!_cfg.EnableMonsterGrouping)
@@ -1782,27 +1842,27 @@ namespace PveSelectEnhanceMod
             cards.Clear();
         }
 
-        private static HashSet<long> ReadSelectedPlayerIds(BattleSelectMonsterWindow window)
+        private HashSet<long> ReadSelectedPlayerIds(BattleSelectMonsterWindow window)
         {
-            var result = new HashSet<long>();
+            _selectedIdsScratch.Clear();
             if (window == null || FieldSelectedButtons == null)
-                return result;
+                return _selectedIdsScratch;
 
             RepeatedField<UIButton_MonsterItem> selected =
                 FieldSelectedButtons.GetValue(window) as RepeatedField<UIButton_MonsterItem>;
             if (selected == null)
-                return result;
+                return _selectedIdsScratch;
 
             for (int i = 0; i < selected.Count; i++)
             {
                 UIButton_MonsterItem btn = selected[i];
                 if (btn != null && btn.data is long)
                 {
-                    result.Add((long)btn.data);
+                    _selectedIdsScratch.Add((long)btn.data);
                 }
             }
 
-            return result;
+            return _selectedIdsScratch;
         }
 
         private static void InvokeOnScrollItem(BattleSelectMonsterWindow window)
@@ -1836,7 +1896,22 @@ namespace PveSelectEnhanceMod
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static void UnloadNTextureSafe(NTexture tex)
         {
-            tex.Unload(true);
+            if (tex == null)
+                return;
+
+            // AssetGateway.CreateNTexture 默认 DestroyMethod.None，先保存底层句柄再释放 FairyGUI 引用并显式 Destroy 防止显存泄漏
+            Texture nativeTex = tex.nativeTexture;
+            Texture alphaTex = tex.alphaTexture;
+            tex.Dispose();
+
+            if (nativeTex != null)
+            {
+                UnityEngine.Object.Destroy(nativeTex);
+            }
+            if (alphaTex != null && !ReferenceEquals(alphaTex, nativeTex))
+            {
+                UnityEngine.Object.Destroy(alphaTex);
+            }
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]

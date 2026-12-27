@@ -86,3 +86,53 @@ Assert-True (($hitMiss -eq -1) -and ($hitSingle -eq 1) -and ($hitOverlap -eq 2))
 $clampArgs = [object[]]@([single]100, [single]100, [single]110, [single]110, [single]10, [single]76, [single]84, [single]250, [single]260, [single]0, [single]0, [single]0, [single]0)
 [void]$clampMethod.Invoke($null, $clampArgs)
 Assert-True (($clampArgs[11] -eq 76) -and ($clampArgs[12] -eq 84)) "BoardHitTestEngine.ComputeClampedBox 过小目标保底可点尺寸"
+
+# 7) BoardOutlinePolicy 原生轮廓所有权让权与异步材质加载竞态收敛
+$policyType = $asm.GetType("PveSelectEnhanceMod.BoardOutlinePolicy")
+$stateEnum = $asm.GetType("PveSelectEnhanceMod.BoardTargetVisualState")
+$actionEnum = $asm.GetType("PveSelectEnhanceMod.OutlineSyncAction")
+$resolveState = $policyType.GetMethod("ResolveVisualState")
+$decideSync = $policyType.GetMethod("DecideSyncAction")
+$decideAsync = $policyType.GetMethod("DecideAsyncCompletionAction")
+$isBackdrop = $policyType.GetMethod("IsFullscreenNonInteractiveBackdrop")
+
+$stNone = [Enum]::Parse($stateEnum, "None")
+$stEligible = [Enum]::Parse($stateEnum, "Eligible")
+$stSelected = [Enum]::Parse($stateEnum, "Selected")
+$stHovered = [Enum]::Parse($stateEnum, "Hovered")
+$stHoveredSel = [Enum]::Parse($stateEnum, "HoveredSelected")
+
+$actNone = [Enum]::Parse($actionEnum, "None")
+$actApply = [Enum]::Parse($actionEnum, "ApplyState")
+$actClear = [Enum]::Parse($actionEnum, "ClearOutline")
+$actRelease = [Enum]::Parse($actionEnum, "ReleaseOwnershipOnly")
+
+$vsOk = ($resolveState.Invoke($null, @($false, $false)) -eq $stEligible) `
+    -and ($resolveState.Invoke($null, @($true, $false)) -eq $stHovered) `
+    -and ($resolveState.Invoke($null, @($false, $true)) -eq $stSelected) `
+    -and ($resolveState.Invoke($null, @($true, $true)) -eq $stHoveredSel)
+
+# 原生 MarkManager 接管时仅释放所有权不覆写；在途加载期间绝不每帧重发；离场/隐藏时已拥有才清理；同态不重复调用
+$syncApply = $decideSync.Invoke($null, @($true, $false, $false, $false, $stNone, $stEligible)) -eq $actApply
+$syncNoop = $decideSync.Invoke($null, @($true, $false, $true, $false, $stHovered, $stHovered)) -eq $actNone
+$syncInFlightSuppress = $decideSync.Invoke($null, @($true, $false, $true, $true, $stNone, $stEligible)) -eq $actNone
+$syncInFlightHoverSuppress = $decideSync.Invoke($null, @($true, $false, $true, $true, $stNone, $stHovered)) -eq $actNone
+$syncNativeHandoff = $decideSync.Invoke($null, @($true, $true, $true, $false, $stEligible, $stHovered)) -eq $actRelease
+$syncNativeHandoffInFlight = $decideSync.Invoke($null, @($true, $true, $true, $true, $stNone, $stEligible)) -eq $actRelease
+$syncHideClear = $decideSync.Invoke($null, @($false, $false, $true, $false, $stEligible, $stEligible)) -eq $actClear
+$syncHideClearInFlight = $decideSync.Invoke($null, @($false, $false, $true, $true, $stNone, $stEligible)) -eq $actClear
+$syncHideUnowned = $decideSync.Invoke($null, @($false, $false, $false, $false, $stNone, $stNone)) -eq $actNone
+
+# 异步材质加载完成竞态：关闭/跨会话立即清零；中途原生接管让权；中途状态变化补刷最新色
+$asyncStaleSession = $decideAsync.Invoke($null, @([int]1, [int]2, $true, $false, $true, $stEligible, [int]1, [int]1)) -eq $actClear
+$asyncHidden = $decideAsync.Invoke($null, @([int]2, [int]2, $false, $false, $true, $stEligible, [int]1, [int]1)) -eq $actClear
+$asyncNativeTookOver = $decideAsync.Invoke($null, @([int]2, [int]2, $true, $true, $true, $stEligible, [int]1, [int]1)) -eq $actRelease
+$asyncStateChanged = $decideAsync.Invoke($null, @([int]2, [int]2, $true, $false, $true, $stHovered, [int]1, [int]2)) -eq $actApply
+$asyncFreshOk = $decideAsync.Invoke($null, @([int]2, [int]2, $true, $false, $true, $stEligible, [int]1, [int]1)) -eq $actNone
+
+# 全屏透明底放行但小面积选框黑条/按钮绝不放行
+$bdFullOk = $isBackdrop.Invoke($null, @($true, $true, $false, [single]1920, [single]1080, [single]1920, [single]1080))
+$bdBarBlocked = -not $isBackdrop.Invoke($null, @($true, $true, $false, [single]1600, [single]220, [single]1920, [single]1080))
+$bdBtnBlocked = -not $isBackdrop.Invoke($null, @($true, $true, $true, [single]1920, [single]1080, [single]1920, [single]1080))
+
+Assert-True ($vsOk -and $syncApply -and $syncNoop -and $syncInFlightSuppress -and $syncInFlightHoverSuppress -and $syncNativeHandoff -and $syncNativeHandoffInFlight -and $syncHideClear -and $syncHideClearInFlight -and $syncHideUnowned -and $asyncStaleSession -and $asyncHidden -and $asyncNativeTookOver -and $asyncStateChanged -and $asyncFreshOk -and $bdFullOk -and $bdBarBlocked -and $bdBtnBlocked) "BoardOutlinePolicy 原生让权、在途去重防风暴、异步加载竞态清零与全屏遮罩边界判定"
