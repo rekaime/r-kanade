@@ -19,6 +19,7 @@ namespace PveSelectEnhanceMod
         public bool EnableBoardClickSelect { get; private set; } = true;
         public bool BoardSelectOnlyWhenHidden { get; private set; } = DefaultBoardSelectOnlyWhenHidden;
         public bool BoardSelectAutoShowWindow { get; private set; } = true;
+        public bool EnableMonsterTileOrder { get; private set; } = true;
 
         /// <summary>
         /// 代码内静默保底最小值为 1，避免误配 0 或负数导致语义异常。
@@ -79,6 +80,10 @@ namespace PveSelectEnhanceMod
             cfg.SetDefault("boardSelectAutoShowWindow", true, ConfigDoc.Of(
                 "【棋盘点选】棋盘点选怪物后自动恢复显示选怪框并高亮该目标",
                 en: "[Board Click] Automatically restore the target selection window after clicking a monster on board"));
+
+            cfg.SetDefault("enableMonsterTileOrder", true, ConfigDoc.Of(
+                "【同格排序】PVE 中按挑战顺序从左到右排列同一格的怪物",
+                en: "[Tile Order] Arrange stacked PVE monsters left-to-right in challenge order"));
         }
 
         public void LoadFrom(ModConfig cfg)
@@ -93,6 +98,7 @@ namespace PveSelectEnhanceMod
             EnableBoardClickSelect = cfg.GetBool("enableBoardClickSelect", true);
             BoardSelectOnlyWhenHidden = cfg.GetBool("boardSelectOnlyWhenHidden", DefaultBoardSelectOnlyWhenHidden);
             BoardSelectAutoShowWindow = cfg.GetBool("boardSelectAutoShowWindow", true);
+            EnableMonsterTileOrder = cfg.GetBool("enableMonsterTileOrder", true);
 
             if (TryParseHex6(CategoryNameColorHex, out string normName, out byte nr, out byte ng, out byte nb))
             {

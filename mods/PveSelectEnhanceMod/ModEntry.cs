@@ -31,12 +31,13 @@ namespace PveSelectEnhanceMod
     }
 
     /// <summary>
-    /// PVE 对局选择增强 v1.1.0（怪物选框原地折叠 + 扇形叠影类别卡 + 棋盘直点选怪与原版同款轮廓高亮）：
+    /// PVE 对局选择增强 v1.1.0（怪物选框原地折叠 + 扇形叠影类别卡 + 棋盘直点选怪与原版同款轮廓高亮 + 同格怪物按挑战序排列）：
     /// 1) 怪物贴图克隆与左倾 15° 小怪均使用游戏原生 UI.TextureLoader（Addressables 加载链），返回箭头使用独立基础 GLoader 并在销毁前显式解绑并销毁底层原生纹理；
     /// 2) 仅对 CharacterType.Monster 按 HeroId 折叠，非怪物条目（如友方角色）永不误折叠，观战/回放模式自动放行；
     /// 3) 不干预二级 DisplayList 的宽高、边距、对齐与原版滚动箭头，彻底沿用游戏原生居中与拖拽滚动；返回按钮以 absolute 定位在选框左上外沿并带向左上旋转缩放弹出动画；
     /// 4) 棋盘点选复用 CharacterOutlineController 与 "Character" 射线，仅在战斗选怪可交互态生效，开启原生标记光标/离场/关开关即时精确还原；
-    /// 5) 订阅游戏 Core.Scene.SceneManager.currentType 实时感知战斗场景切换（大厅零轮询开销），并缓存窗口实例消除局内空闲每帧反射。
+    /// 5) 同格怪物排序纯事件驱动（零轮询），按 (ActionWeight 升序, SpawnSeq 升序) 对齐踩格挑战序，离场/关开关/卸载精确回滚；
+    /// 6) 订阅游戏 Core.Scene.SceneManager.currentType 实时感知战斗场景切换（大厅零轮询开销），并缓存窗口实例消除局内空闲每帧反射。
     /// </summary>
     public sealed class PveSelectEnhanceController : ModBase
     {
@@ -57,7 +58,7 @@ namespace PveSelectEnhanceMod
         public override string Version => "1.1.0";
         public override string Author => "rekaime";
         public override string Description =>
-            "突击门、EX 技能、效果牌等触发怪物选框时支持按怪物种类原地折叠，并可在棋盘上直接悬停高亮与点选目标。";
+            "突击门、EX 技能、效果牌等触发怪物选框时支持按怪物种类原地折叠与棋盘直点选怪，并可在 PVE 中按挑战顺序从左到右排列同格堆叠怪物。";
 
         private sealed class TitleStyleSnapshot
         {
@@ -116,6 +117,7 @@ namespace PveSelectEnhanceMod
         private readonly Action<SceneType> _onSceneTypeChangedCallback;
 
         private Core.Scene.SceneManager _subscribedSceneManager;
+        private MonsterTileOrderController _tileOrderController;
         private BattleSelectMonsterWindow _hookedWindow;
         private BattleSelectMonsterWindow _activeWindow;
         private UIBattleSelectMonsterWindow _activeView;
@@ -148,8 +150,9 @@ namespace PveSelectEnhanceMod
             }
             _updateErrorLogged = false;
             _boardSelector = new BoardClickSelector(Log, OnBoardCandidateClicked, () => ReadSelectedPlayerIds(_activeWindow));
+            _tileOrderController = new MonsterTileOrderController(Log);
 
-            Context?.RegisterCleanup(UnsubscribeSceneType);
+            Context?.RegisterCleanup(CleanupRegistrations);
 
             bool subscribed = false;
             if (_cfg.Enabled)
@@ -159,10 +162,11 @@ namespace PveSelectEnhanceMod
                 {
                     _inBattleScene = IsBattleScene();
                 }
+                _tileOrderController.SetActive(_cfg.EnableMonsterTileOrder);
             }
 
             Log.Info(string.Format(
-                "PVE 对局选择增强 v{0} 已就绪（enabled={1}，怪物折叠={2}[阈值={3}，描边色={4}，字色={5}]，棋盘点选={6}[仅隐藏态={7}，点选自动弹回={8}]，场景订阅={9}）。",
+                "PVE 对局选择增强 v{0} 已就绪（enabled={1}，怪物折叠={2}[阈值={3}，描边色={4}，字色={5}]，棋盘点选={6}[仅隐藏态={7}，点选自动弹回={8}]，同格排序={9}，场景订阅={10}）。",
                 Version,
                 _cfg.Enabled,
                 _cfg.EnableMonsterGrouping,
@@ -172,6 +176,7 @@ namespace PveSelectEnhanceMod
                 _cfg.EnableBoardClickSelect,
                 _cfg.BoardSelectOnlyWhenHidden,
                 _cfg.BoardSelectAutoShowWindow,
+                _cfg.EnableMonsterTileOrder,
                 subscribed));
         }
 
@@ -192,6 +197,7 @@ namespace PveSelectEnhanceMod
                 if (!_cfg.Enabled)
                 {
                     UnsubscribeSceneType();
+                    _tileOrderController?.SetActive(false);
                     if (_session != null)
                     {
                         CleanupSession(restoreOriginalToNativeList: true);
@@ -213,6 +219,9 @@ namespace PveSelectEnhanceMod
                         _inBattleScene = IsBattleScene();
                     }
                 }
+
+                // 同格怪物排序子开关热重载
+                _tileOrderController?.SetActive(_cfg.EnableMonsterTileOrder);
 
                 // 棋盘点选子开关热重载
                 if (!_cfg.EnableBoardClickSelect)
@@ -286,13 +295,19 @@ namespace PveSelectEnhanceMod
             }
             if (_subscribedSceneManager == null)
             {
-                _inBattleScene = IsBattleScene();
+                bool isBattle = IsBattleScene();
+                bool changed = isBattle != _inBattleScene;
+                _inBattleScene = isBattle;
+                if (changed || mode == LoadSceneMode.Single)
+                {
+                    _tileOrderController?.OnBattleSceneChanged(isBattle);
+                }
             }
         }
 
         public override void OnUnload()
         {
-            UnsubscribeSceneType();
+            CleanupRegistrations();
             CleanupSession(restoreOriginalToNativeList: true);
             CleanupBoardSelector();
             DetachWindowHook();
@@ -327,6 +342,12 @@ namespace PveSelectEnhanceMod
             }
         }
 
+        private void CleanupRegistrations()
+        {
+            UnsubscribeSceneType();
+            _tileOrderController?.Dispose();
+        }
+
         private void OnSceneTypeChanged(SceneType sceneType)
         {
             try
@@ -342,10 +363,12 @@ namespace PveSelectEnhanceMod
                     _boardSelector?.ResetBattleCache();
                     DetachWindowHook();
                     _lastSeenRenderer = null;
+                    _tileOrderController?.OnBattleSceneChanged(false);
                 }
                 else if (isBattle && !wasBattle)
                 {
                     _updateErrorLogged = false;
+                    _tileOrderController?.OnBattleSceneChanged(true);
                 }
             }
             catch (Exception ex)

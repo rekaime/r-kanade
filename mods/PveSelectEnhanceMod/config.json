@@ -7,6 +7,7 @@
   "enableBoardClickSelect": true,
   "boardSelectOnlyWhenHidden": false,
   "boardSelectAutoShowWindow": true,
+  "enableMonsterTileOrder": true,
   "_comments": {
     "enabled": {
       "zh-Hans": "启用模组",
@@ -39,6 +40,10 @@
     "boardSelectAutoShowWindow": {
       "zh-Hans": "【棋盘点选】棋盘点选怪物后自动恢复显示选怪框并高亮该目标",
       "en": "[Board Click] Automatically restore the target selection window after clicking a monster on board"
+    },
+    "enableMonsterTileOrder": {
+      "zh-Hans": "【同格排序】PVE 中按挑战顺序从左到右排列同一格的怪物",
+      "en": "[Tile Order] Arrange stacked PVE monsters left-to-right in challenge order"
     }
   }
 }

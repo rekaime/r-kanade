@@ -136,3 +136,100 @@ $bdBarBlocked = -not $isBackdrop.Invoke($null, @($true, $true, $false, [single]1
 $bdBtnBlocked = -not $isBackdrop.Invoke($null, @($true, $true, $true, [single]1920, [single]1080, [single]1920, [single]1080))
 
 Assert-True ($vsOk -and $syncApply -and $syncNoop -and $syncInFlightSuppress -and $syncInFlightHoverSuppress -and $syncNativeHandoff -and $syncNativeHandoffInFlight -and $syncHideClear -and $syncHideClearInFlight -and $syncHideUnowned -and $asyncStaleSession -and $asyncHidden -and $asyncNativeTookOver -and $asyncStateChanged -and $asyncFreshOk -and $bdFullOk -and $bdBarBlocked -and $bdBtnBlocked) "BoardOutlinePolicy 原生让权、在途去重防风暴、异步加载竞态清零与全屏遮罩边界判定"
+
+# 8) MonsterOrderTracker：ActionWeight 主序 + SpawnSeq 次序（含 ID 回绕、跨怪种同权重交错、Hero 槽位绝对不变）
+$entryType = $asm.GetType("PveSelectEnhanceMod.MonsterOrderSnapshotEntry")
+$trackerType = $asm.GetType("PveSelectEnhanceMod.MonsterOrderTracker")
+$entryListType = [System.Collections.Generic.List``1].MakeGenericType($entryType)
+$longListType = [System.Collections.Generic.List``1].MakeGenericType([long])
+
+function New-OrderEntry($origIdx, $entityId, $isMonster, $aw, $mi) {
+    return [Activator]::CreateInstance($entryType, @([int]$origIdx, [long]$entityId, [bool]$isMonster, [int]$aw, [int]$mi))
+}
+
+$tracker = [Activator]::CreateInstance($trackerType)
+$seed = [Activator]::CreateInstance($longListType)
+$seed.Add([long]99970)
+$seed.Add([long]99967)
+$trackerType.GetMethod("SeedSpawnOrder").Invoke($tracker, [object[]]@(,$seed))
+$regSpawn = $trackerType.GetMethod("RegisterSpawn")
+$regSpawn.Invoke($tracker, @([long]5344))
+$regSpawn.Invoke($tracker, @([long]5623))
+$regSpawn.Invoke($tracker, @([long]6459))
+$regSpawn.Invoke($tracker, @([long]11016))
+
+$entries = [Activator]::CreateInstance($entryListType)
+$entries.Add((New-OrderEntry 0 10001 $false 0 0))       # Hero 0
+$entries.Add((New-OrderEntry 1 10002 $false 0 0))       # Hero 1
+$entries.Add((New-OrderEntry 2 99967 $true 60 1))       # Boss (aw=60)
+$entries.Add((New-OrderEntry 3 5344  $true 50 4))       # ID 回绕但晚于 99970 刷出 (aw=50)
+$entries.Add((New-OrderEntry 4 99970 $true 50 2))       # 早于 5344 刷出 (aw=50)
+$entries.Add((New-OrderEntry 5 11016 $true 10 2))       # 1070#2 (aw=10)
+$entries.Add((New-OrderEntry 6 6459  $true 10 1))       # 小偷#1 (aw=10)
+$entries.Add((New-OrderEntry 7 5623  $true 10 1))       # 1070#1 (aw=10)
+
+$sortArgs = [object[]]@($entries, $null)
+$changed = $trackerType.GetMethod("ComputeSortedPermutation").Invoke($tracker, $sortArgs)
+$perm = [int[]]$sortArgs[1]
+$sortedIds = @($perm | ForEach-Object { $entries[$_].EntityId })
+$expectedSorted = @([long]10001, [long]10002, [long]5623, [long]6459, [long]11016, [long]99970, [long]5344, [long]99967)
+$orderOk = $changed -and $tracker.HasMutated -and (($sortedIds -join ",") -eq ($expectedSorted -join ","))
+Assert-True $orderOk "MonsterOrderTracker：Hero 槽位不动、按 ActionWeight+SpawnSeq 排序且抵御 ID 回绕与同权重跨怪种交错"
+
+# 9) 已有序列表幂等（零改写）
+$alreadySorted = [Activator]::CreateInstance($entryListType)
+for ($i = 0; $i -lt $perm.Length; $i++) {
+    $src = $entries[$perm[$i]]
+    $alreadySorted.Add((New-OrderEntry $i $src.EntityId $src.IsMonster $src.ActionWeight $src.MonsterIndex))
+}
+$noopArgs = [object[]]@($alreadySorted, $null)
+$changedAgain = $trackerType.GetMethod("ComputeSortedPermutation").Invoke($tracker, $noopArgs)
+Assert-True (-not $changedAgain) "MonsterOrderTracker：已有序时返回 changed=false（幂等零写入）"
+
+# 10) 可逆回滚：关闭开关时按原生基线精确还原，且二次还原为严格无操作
+$restoreArgs = [object[]]@($alreadySorted, $null)
+$restored = $trackerType.GetMethod("ComputeRestorePermutation").Invoke($tracker, $restoreArgs)
+$restorePerm = [int[]]$restoreArgs[1]
+$restoredIds = @($restorePerm | ForEach-Object { $alreadySorted[$_].EntityId })
+$origIds = @($entries | ForEach-Object { $_.EntityId })
+$restoreOk = $restored -and (-not $tracker.HasMutated) -and (($restoredIds -join ",") -eq ($origIds -join ","))
+Assert-True $restoreOk "MonsterOrderTracker：关开关回滚精确还原原始怪物顺序并清除 HasMutated"
+
+$restoreAgainArgs = [object[]]@($entries, $null)
+$restoredTwice = $trackerType.GetMethod("ComputeRestorePermutation").Invoke($tracker, $restoreAgainArgs)
+Assert-True (-not $restoredTwice) "MonsterOrderTracker：未改写状态下回滚为严格无操作"
+
+# 11) 多怪同格重刷判定边界（仅 >= 2 只存活可见怪物时触发 DeployPlayers）
+$shouldDeploy = $trackerType.GetMethod("ShouldDeployTile")
+Assert-True ((-not $shouldDeploy.Invoke($null, @([int]0))) -and (-not $shouldDeploy.Invoke($null, @([int]1))) -and $shouldDeploy.Invoke($null, @([int]2))) "MonsterOrderTracker.ShouldDeployTile 边界：仅 >=2 只存活怪触发重刷"
+
+# 12) PVE 模式显式白名单边界（允许 Pve=4/CampaignPve=6/PracticePve=9/MutatorPve=12，拒绝 None/PVP/Pvenovice=10/HeroTrial=13/未知值）
+$isAllowedMode = $trackerType.GetMethod("IsAllowedPveMapMode")
+$allowedModes = @(4, 6, 9, 12)
+$deniedModes = @(0, 1, 2, 3, 5, 7, 8, 10, 11, 13, 99, -1)
+$allowedOk = $true
+foreach ($m in $allowedModes) {
+    if (-not $isAllowedMode.Invoke($null, @([int]$m))) { $allowedOk = $false }
+}
+$deniedOk = $true
+foreach ($m in $deniedModes) {
+    if ($isAllowedMode.Invoke($null, @([int]$m))) { $deniedOk = $false }
+}
+Assert-True ($allowedOk -and $deniedOk) "MonsterOrderTracker.IsAllowedPveMapMode：仅放行常规 PVE 四模式，排除新手教学/英雄试炼/PVP/未知模式"
+
+# 13) 刷怪前 SeedSpawnOrder 再 RegisterSpawn：确保既有老怪永不被首包新怪抢占 spawnSeq=1
+$tSeq = [Activator]::CreateInstance($trackerType)
+$existingSeed = [Activator]::CreateInstance($longListType)
+$existingSeed.Add([long]2001)
+$existingSeed.Add([long]2002)
+$trackerType.GetMethod("SeedSpawnOrder").Invoke($tSeq, [object[]]@(,$existingSeed))
+$regSpawn.Invoke($tSeq, @([long]2003))
+$seqEntries = [Activator]::CreateInstance($entryListType)
+$seqEntries.Add((New-OrderEntry 0 2003 $true 10 3))
+$seqEntries.Add((New-OrderEntry 1 2002 $true 10 2))
+$seqEntries.Add((New-OrderEntry 2 2001 $true 10 1))
+$seqArgs = [object[]]@($seqEntries, $null)
+$seqChanged = $trackerType.GetMethod("ComputeSortedPermutation").Invoke($tSeq, $seqArgs)
+$seqPerm = [int[]]$seqArgs[1]
+$seqOrderedIds = @($seqPerm | ForEach-Object { $seqEntries[$_].EntityId })
+Assert-True ($seqChanged -and (($seqOrderedIds -join ",") -eq "2001,2002,2003")) "MonsterOrderTracker：刷怪前先 Seed 既有老怪再 RegisterSpawn 新怪不反转同权重次序"
