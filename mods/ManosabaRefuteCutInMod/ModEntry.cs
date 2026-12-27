@@ -86,7 +86,7 @@ namespace ManosabaRefuteCutInMod
         private bool _playerQueryTripped;
 
         public override string Name => "異議あり！";
-        public override string Version => "1.1.0";
+        public override string Version => "1.1.1";
         public override string Author => "rekaime";
         public override string Description =>
             "魔裁联动角色，击杀、闪避时播放魔裁论破动画";

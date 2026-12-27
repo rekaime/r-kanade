@@ -110,16 +110,16 @@ namespace ManosabaRefuteCutInMod
             "hanna_",
             "shared_glass_lum",
             "shared_glass_kira",
-            new Color(0.635f, 0.831f, 0.424f, 1f),
-            new Color(0.682f, 0.918f, 0.424f, 1f),
+            new Color(0.520f, 0.720f, 0.330f, 1f),
+            new Color(0.500f, 0.720f, 0.280f, 1f),
             new Color(1.000f, 0.984f, 0.894f, 1f));
 
         private static readonly CharacterVisualProfile SherryProfile = new CharacterVisualProfile(
             "sherry_",
             "shared_glass_lum",
             "shared_glass_kira",
-            new Color(0.431f, 0.714f, 0.949f, 1f),
-            new Color(0.424f, 0.776f, 1.000f, 1f),
+            new Color(0.370f, 0.645f, 0.900f, 1f),
+            new Color(0.330f, 0.645f, 0.920f, 1f),
             new Color(1.000f, 0.957f, 0.839f, 1f));
 
         private static CharacterVisualProfile GetVisualProfile(CutInCharacter character)
