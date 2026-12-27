@@ -463,6 +463,8 @@ if (Test-Path -LiteralPath $cfgSnapshotPath) {
         $commentsObj = if ($null -ne $commentsProp) { $commentsProp.Value } else { $null }
         $cfgKeys = @($cfgObj.PSObject.Properties | Where-Object { $_.Name -ne "_comments" })
         if ($cfgKeys.Count -gt 0) {
+            $totalKeys = $cfgKeys.Count
+            $cntZhHans = 0; $cntZhHant = 0; $cntEn = 0; $cntJa = 0
             Write-Host "  配置展示名（发版前核对是否与 README 一致）：" -ForegroundColor Cyan
             foreach ($prop in $cfgKeys) {
                 $k = $prop.Name
@@ -472,8 +474,12 @@ if (Test-Path -LiteralPath $cfgSnapshotPath) {
                     $cVal = $commentsObj.PSObject.Properties[$k].Value
                     if ($cVal -is [string]) {
                         $zhLabel = $cVal
-                    } elseif ($null -ne $cVal -and $null -ne $cVal.PSObject.Properties["zh-Hans"]) {
-                        $zhLabel = [string]$cVal."zh-Hans"
+                        if (-not [string]::IsNullOrWhiteSpace($zhLabel)) { $cntZhHans++ }
+                    } elseif ($null -ne $cVal) {
+                        if ($null -ne $cVal.PSObject.Properties["zh-Hans"] -and -not [string]::IsNullOrWhiteSpace([string]$cVal."zh-Hans")) { $zhLabel = [string]$cVal."zh-Hans"; $cntZhHans++ }
+                        if ($null -ne $cVal.PSObject.Properties["zh-Hant"] -and -not [string]::IsNullOrWhiteSpace([string]$cVal."zh-Hant")) { $cntZhHant++ }
+                        if ($null -ne $cVal.PSObject.Properties["en"] -and -not [string]::IsNullOrWhiteSpace([string]$cVal."en")) { $cntEn++ }
+                        if ($null -ne $cVal.PSObject.Properties["ja"] -and -not [string]::IsNullOrWhiteSpace([string]$cVal."ja")) { $cntJa++ }
                     }
                 }
                 if ([string]::IsNullOrWhiteSpace($zhLabel)) {
@@ -482,6 +488,7 @@ if (Test-Path -LiteralPath $cfgSnapshotPath) {
                 }
                 Write-Host ("    - {0} = {1}  |  {2}" -f $k, $valText, $zhLabel)
             }
+            Write-Host ("  多语注释  ：zh-Hans {0}/{4} | zh-Hant {1}/{4} | en {2}/{4} | ja {3}/{4}" -f $cntZhHans, $cntZhHant, $cntEn, $cntJa, $totalKeys) -ForegroundColor DarkCyan
         }
     } catch {
         $warnings.Add("读取 config.json 配置展示名快照失败：$($_.Exception.Message)")

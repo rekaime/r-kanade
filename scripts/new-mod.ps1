@@ -169,7 +169,9 @@ namespace $ModId
 
             cfg.SetDefault("enabled", true, ConfigDoc.Of(
                 "启用模组",
-                en: "Enable mod"));
+                zhHant: "啟用模組",
+                en: "Enable mod",
+                ja: "MODを有効にする"));
         }
 
         public void LoadFrom(ModConfig cfg)

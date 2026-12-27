@@ -97,6 +97,8 @@
 | `AssetGateway.CreateNTexture` | 返回的 `NTexture` 默认 `DestroyMethod.None`，`Dispose()/Unload()` 不销毁底层 `Texture2D`；高版本重载受 `SdkVersion` 约束 | 卸载前保存 `nativeTexture` 引用，先解绑再 `Dispose()` + `UnityEngine.Object.Destroy(nativeTex)`；确认 `SdkVersion` 覆盖所调重载 |
 | `WidgetService.Canvas` | 默认同时挂载 `CanvasScaler(ScaleWithScreenSize, 1920×1080)` 与 `GraphicRaycaster` | 纯穿透浮层应销毁 `GraphicRaycaster`，且严禁将物理 `Screen.width/height` 混入缩放 Canvas 坐标 |
 | `FairyGUI.Stage` 指针状态 | `UpdateTouchPosition` 遇左/下负坐标直接 `ret` 冻结旧点；`Stage._touchCount` 直到 `LateUpdate` 才刷新且手势中断可泄漏卡死；`Stage.get_inst()` 判空会懒创建舞台 | 桌面优先读 `UnityEngine.Input.mousePosition`、触屏优先读 `Input.touchCount`（仅反射失败时降级 Stage）；访问前先反射读 `Stage._inst` 判空 |
+| `SimpleSingletonProvider<T>.inst` | `SceneManager.inst`、`GameLogicManager.inst` 在 `_inst == null` 时会自动 `Activator.CreateInstance()` + `InstanceInit()` 提前构造宿主单例 | 访问前须先判 `SceneManager.hasInstance` / `GameLogicManager.hasInstance`（纯只读 `_inst != null`）；普通静态字段如 `BattleSceneController.inst` 直接判空即可 |
+| `UnityEngine.Object` fake-null 与 `try/catch` | `ReferenceEquals(obj, null)` 检不出已销毁 Unity 对象的 fake-null；而在 `try/catch` 内直写 Unity 运算符/调用又易触碰 HybridCLR 隔离红线 | 所有 Unity 真/假空检查（`!= null`）与 ECall 统一隔离到 `[MethodImpl(MethodImplOptions.NoInlining)]` 独立辅助方法中 |
 | `CesiumLoader.Bootstrap` 加载方式 | `File.ReadAllBytes` 载入内存不锁文件；运行中禁用/删除 Mod 须重启游戏才卸载 | 模组内热重载 `enabled=false` 做到即时回滚停用，并在 README 提示卸载需重启 |
 
 ---

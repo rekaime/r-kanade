@@ -9,7 +9,8 @@ param(
     [Parameter(Mandatory = $true)]
     [string[]]$Paths,
     [int]$MaxDimension = 512,
-    [int]$MaxSizeKB = 256
+    [int]$MaxSizeKB = 256,
+    [int]$MaxDetailCount = 5
 )
 
 $ErrorActionPreference = "Stop"
@@ -83,7 +84,8 @@ foreach ($p in $Paths) {
     }
 }
 
-$warnCount = 0
+$oversized = New-Object System.Collections.Generic.List[object]
+$parseWarnCount = 0
 foreach ($file in ($targetFiles | Sort-Object -Unique)) {
     $fi = Get-Item -LiteralPath $file
     $sizeKB = [Math]::Round($fi.Length / 1KB, 1)
@@ -92,7 +94,7 @@ foreach ($file in ($targetFiles | Sort-Object -Unique)) {
         $dims = Get-ImageDimensions -FilePath $file
     } catch {
         Write-Host ("[WARN][Image] 无法解析图片尺寸：{0} ({1} KB) — {2}" -f $file, $sizeKB, $_.Exception.Message) -ForegroundColor Yellow
-        $warnCount++
+        $parseWarnCount++
         continue
     }
 
@@ -100,14 +102,32 @@ foreach ($file in ($targetFiles | Sort-Object -Unique)) {
     $overSize = $fi.Length -gt ($MaxSizeKB * 1KB)
     if ($overDim -or $overSize) {
         $dimText = if ($null -ne $dims) { "$($dims.Width)x$($dims.Height)" } else { "未知分辨率" }
-        Write-Host ("[WARN][Image] 图片偏大：{0} ({1}, {2} KB；建议 <= {3}px 且 <= {4} KB)" -f $file, $dimText, $sizeKB, $MaxDimension, $MaxSizeKB) -ForegroundColor Yellow
-        Write-Host ("              建议：先截图裁剪局部，或运行 .\scripts\downsample-image.ps1 -InputPath `"{0}`" -MaxDimension {1}" -f $file, $MaxDimension) -ForegroundColor DarkYellow
-        $warnCount++
+        $oversized.Add([PSCustomObject]@{
+            Path    = $file
+            Name    = $fi.Name
+            DimText = $dimText
+            SizeKB  = $sizeKB
+            Bytes   = $fi.Length
+        })
     }
 }
 
-if ($warnCount -gt 0) {
-    Write-Host ("[INFO][Image] 共检出 {0} 张高分/偏大图片（仅提示，不阻断，未修改原图）。" -f $warnCount) -ForegroundColor Yellow
+if ($oversized.Count -gt 0) {
+    if ($oversized.Count -le $MaxDetailCount) {
+        foreach ($item in $oversized) {
+            Write-Host ("[WARN][Image] 图片偏大：{0} ({1}, {2} KB；建议 <= {3}px 且 <= {4} KB)" -f $item.Path, $item.DimText, $item.SizeKB, $MaxDimension, $MaxSizeKB) -ForegroundColor Yellow
+            Write-Host ("              建议：先截图裁剪局部，或运行 .\scripts\downsample-image.ps1 -InputPath `"{0}`" -MaxDimension {1}" -f $item.Path, $MaxDimension) -ForegroundColor DarkYellow
+        }
+        Write-Host ("[INFO][Image] 共检出 {0} 张高分/偏大图片（仅提示，不阻断，未修改原图）。" -f $oversized.Count) -ForegroundColor Yellow
+    } else {
+        $topList = @($oversized | Sort-Object Bytes -Descending | Select-Object -First 3)
+        Write-Host ("[INFO][Image] 共检出 {0} 张高分/偏大图片（> {1}px 或 > {2} KB，仅列体积前 3，已折叠其余 {3} 张；仅提示，不阻断，未修改原图）：" -f $oversized.Count, $MaxDimension, $MaxSizeKB, ($oversized.Count - $topList.Count)) -ForegroundColor Yellow
+        foreach ($item in $topList) {
+            Write-Host ("              - {0} ({1}, {2} KB)" -f $item.Name, $item.DimText, $item.SizeKB) -ForegroundColor DarkYellow
+        }
+    }
+} elseif ($parseWarnCount -gt 0) {
+    Write-Host ("[INFO][Image] 共 {0} 张图片未能解析尺寸（仅提示，不阻断）。" -f $parseWarnCount) -ForegroundColor Yellow
 }
 
 exit 0

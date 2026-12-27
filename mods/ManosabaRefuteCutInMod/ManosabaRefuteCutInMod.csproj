@@ -5,12 +5,6 @@
     <AssemblyName>ManosabaRefuteCutInMod</AssemblyName>
     <RootNamespace>ManosabaRefuteCutInMod</RootNamespace>
     <Version>1.1.0</Version>
-    <PathMap>$(MSBuildProjectDirectory)=/_/ManosabaRefuteCutInMod/</PathMap>
-  </PropertyGroup>
-
-  <PropertyGroup Condition="'$(Configuration)' == 'Release'">
-    <DebugType>none</DebugType>
-    <DebugSymbols>false</DebugSymbols>
   </PropertyGroup>
 
   <ItemGroup>

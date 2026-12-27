@@ -163,6 +163,17 @@ foreach ($rel in $stagedFiles) {
             }
         }
     }
+
+    # 文件级零误报提醒：访问 SimpleSingletonProvider<T>.inst 却同文件无 hasInstance 判空
+    if ($ext -eq ".cs") {
+        $csFullPath = Join-Path $repoRoot ($normRel -replace "/", "\")
+        if (Test-Path -LiteralPath $csFullPath) {
+            $csBody = Strip-CSharpComments -Code (Get-Content -LiteralPath $csFullPath -Raw -Encoding UTF8)
+            if ($csBody -match "\b(SceneManager|GameLogicManager)\.inst\b" -and $csBody -notmatch "\bhasInstance\b") {
+                $warnings.Add("[$normRel] 访问了 SceneManager/GameLogicManager.inst 但同文件未检出 hasInstance 判空，建议访问前先查 hasInstance 防提前构造宿主单例。")
+            }
+        }
+    }
 }
 
 # 3. 针对本次涉及的模组：检查 AssemblyInfo.cs <-> sidecar 一致性 + 统一能力-权限矩阵一致性

@@ -24,11 +24,14 @@
     <CesiumAnalyzersPath Condition="'$(CesiumAnalyzersPath)' == '' and Exists('$(RepoRoot)refs\sdk\CesiumLoader.Analyzers.dll')">$(RepoRoot)refs\sdk\CesiumLoader.Analyzers.dll</CesiumAnalyzersPath>
     <CesiumAnalyzersPath Condition="'$(CesiumAnalyzersPath)' == '' and Exists('$(RepoRoot)..\..\refs\sdk\CesiumLoader.Analyzers.dll')">$(RepoRoot)..\..\refs\sdk\CesiumLoader.Analyzers.dll</CesiumAnalyzersPath>
 
-    <!-- 所有 CesiumLoader 模组统一编译目标与确定性构建选项 -->
+    <!-- 所有 CesiumLoader 模组统一编译目标、确定性构建与路径脱敏选项 -->
     <LangVersion>latest</LangVersion>
     <Nullable>disable</Nullable>
     <Deterministic>true</Deterministic>
-    <DebugType>portable</DebugType>
+    <PathMap>$(RepoRoot)=/_/</PathMap>
+    <DebugType Condition="'$(Configuration)' == 'Release'">none</DebugType>
+    <DebugSymbols Condition="'$(Configuration)' == 'Release'">false</DebugSymbols>
+    <DebugType Condition="'$(Configuration)' != 'Release'">portable</DebugType>
   </PropertyGroup>
 
   <!-- 若已同步官方 Roslyn 静态分析器（CesiumLoader.Analyzers.dll），编译期自动挂载拦截 HybridCLR 红线 -->

@@ -11,6 +11,7 @@ param(
     [Parameter(Mandatory = $true)]
     [string]$ZipPath,
     [string]$StageDir = "",
+    [switch]$AllowDebugSymbols,
     [int]$MaxImageDimension = 512,
     [int]$MaxImageSizeKB = 256
 )
@@ -68,6 +69,8 @@ $forbiddenDllPatterns = @(
 $imageExts = @(".png", ".jpg", ".jpeg", ".bmp", ".gif", ".webp")
 
 $entries = New-Object System.Collections.Generic.List[object]
+$localPathPattern = '(?i)([A-Z]:\\Users\\(?!<|your|user\b|username\b|example\b|\$|%)[A-Za-z0-9._-]+|/(?:Users|home)/(?!<|your|user\b|username\b|example\b)[A-Za-z0-9._-]+)'
+$badPermEntries = New-Object System.Collections.Generic.List[string]
 $za = [System.IO.Compression.ZipFile]::OpenRead($resolvedZip)
 try {
     foreach ($e in $za.Entries) {
@@ -78,6 +81,21 @@ try {
         $norm = $e.FullName -replace "\\", "/"
         $fileName = [System.IO.Path]::GetFileName($norm)
         $ext = [System.IO.Path]::GetExtension($fileName).ToLowerInvariant()
+        $unixMode = ($e.ExternalAttributes -shr 16) -band 0xFFFF
+        if ($unixMode -ne 0x81A4) {
+            $badPermEntries.Add($norm)
+        }
+        if ($ext -in @(".dll", ".json", ".md", ".txt")) {
+            $ms = New-Object System.IO.MemoryStream
+            $es = $e.Open()
+            try { $es.CopyTo($ms) } finally { $es.Dispose() }
+            $rawText = [System.Text.Encoding]::UTF8.GetString($ms.ToArray())
+            $ms.Dispose()
+            $pm = [regex]::Match($rawText, $localPathPattern)
+            if ($pm.Success) {
+                $errors.Add("包内文件残留本机用户路径（$($pm.Value)）：$norm（请检查 Directory.Build.props 的 <PathMap> 与脱敏配置）")
+            }
+        }
         $entries.Add([PSCustomObject]@{
             Path = $norm
             Name = $fileName
@@ -88,6 +106,11 @@ try {
     }
 } finally {
     $za.Dispose()
+}
+
+if ($badPermEntries.Count -gt 0) {
+    $sample = ($badPermEntries | Select-Object -First 3) -join ", "
+    $errors.Add("包内有 $($badPermEntries.Count) 个文件权限非标准 Unix 0644（示例：$sample），请使用 scripts/build-mod.ps1 打包。")
 }
 
 $normPaths = @($entries | ForEach-Object { $_.Path.ToLowerInvariant() })
@@ -116,6 +139,9 @@ foreach ($e in $entries) {
     }
     if ($forbiddenExts -contains $e.Ext) {
         $errors.Add("包内禁止包含可执行脚本或日志文件：$($e.Path)")
+    }
+    if (-not $AllowDebugSymbols -and $e.Ext -eq ".pdb") {
+        $errors.Add("正式分发包禁止包含调试符号文件（.pdb）：$($e.Path)")
     }
     if ($forbiddenNames -contains $lowerName) {
         $errors.Add("包内禁止包含运行态或系统垃圾文件：$($e.Path)")

@@ -27,13 +27,18 @@ if (-not (Test-Path $csproj)) {
     throw "找不到模组项目文件：$csproj"
 }
 
+$outDir = Join-Path $modDir "bin\$Configuration\netstandard2.0"
+if ($Configuration -eq "Release") {
+    $stalePdb = Join-Path $outDir "$ModId.pdb"
+    if (Test-Path -LiteralPath $stalePdb) { Remove-Item -LiteralPath $stalePdb -Force }
+}
+
 Write-Host "=== 编译 $ModId ($Configuration) ==="
 dotnet build $csproj -c $Configuration
 if ($LASTEXITCODE -ne 0) {
     throw "编译失败（退出码 $LASTEXITCODE）。"
 }
 
-$outDir = Join-Path $modDir "bin\$Configuration\netstandard2.0"
 $dllPath = Join-Path $outDir "$ModId.dll"
 if (-not (Test-Path $dllPath)) {
     throw "编译完成但未找到主程序集：$dllPath"
@@ -53,7 +58,7 @@ New-Item -ItemType Directory -Force -Path $stageModDir | Out-Null
 
 Copy-Item $dllPath $stageModDir -Force
 $pdbPath = Join-Path $outDir "$ModId.pdb"
-if (Test-Path $pdbPath) { Copy-Item $pdbPath $stageModDir -Force }
+if ($Configuration -ne "Release" -and (Test-Path $pdbPath)) { Copy-Item $pdbPath $stageModDir -Force }
 if (Test-Path $sidecarSrc) { Copy-Item $sidecarSrc $stageModDir -Force }
 
 $defaultConfig = Join-Path $modDir "config.json"
@@ -90,11 +95,58 @@ try {
 } finally {
     $za.Dispose()
 }
+
+# 规范 ZIP 中央目录条目权限为标准 Unix 0644（Host OS = Unix），避免 Windows 下默认 0 权限
+$zipBytes = [System.IO.File]::ReadAllBytes($zipPath)
+$eocdPos = -1
+for ($i = $zipBytes.Length - 22; $i -ge [Math]::Max(0, $zipBytes.Length - 65557); $i--) {
+    if ($zipBytes[$i] -eq 0x50 -and $zipBytes[$i + 1] -eq 0x4B -and $zipBytes[$i + 2] -eq 0x05 -and $zipBytes[$i + 3] -eq 0x06) {
+        $eocdPos = $i
+        break
+    }
+}
+if ($eocdPos -lt 0) {
+    throw "规范 ZIP 权限失败：未找到 EOCD 头部（$zipPath）。"
+}
+$cdCount = [BitConverter]::ToUInt16($zipBytes, $eocdPos + 10)
+$cdOffset = [int][BitConverter]::ToUInt32($zipBytes, $eocdPos + 16)
+$pos = $cdOffset
+for ($k = 0; $k -lt $cdCount; $k++) {
+    if ($zipBytes[$pos] -ne 0x50 -or $zipBytes[$pos + 1] -ne 0x4B -or $zipBytes[$pos + 2] -ne 0x01 -or $zipBytes[$pos + 3] -ne 0x02) {
+        throw "规范 ZIP 权限失败：中央目录签名异常（offset=$pos）。"
+    }
+    $nameLen = [BitConverter]::ToUInt16($zipBytes, $pos + 28)
+    $extraLen = [BitConverter]::ToUInt16($zipBytes, $pos + 30)
+    $commLen = [BitConverter]::ToUInt16($zipBytes, $pos + 32)
+    $isDir = ($nameLen -gt 0 -and $zipBytes[$pos + 46 + $nameLen - 1] -eq 0x2F)
+    $zipBytes[$pos + 5] = 3 # Host OS = Unix
+    $zipBytes[$pos + 38] = 0x00
+    $zipBytes[$pos + 39] = 0x00
+    if ($isDir) {
+        # 040755 (0x41ED)
+        $zipBytes[$pos + 40] = 0xED
+        $zipBytes[$pos + 41] = 0x41
+    } else {
+        # 0100644 (0x81A4)
+        $zipBytes[$pos + 40] = 0xA4
+        $zipBytes[$pos + 41] = 0x81
+    }
+    $pos += 46 + $nameLen + $extraLen + $commLen
+}
+[System.IO.File]::WriteAllBytes($zipPath, $zipBytes)
 Write-Host "[OK] 已生成标准分发包：$zipPath"
 
 $pkgCheckScript = Join-Path $PSScriptRoot "checks\check-package.ps1"
 if (Test-Path $pkgCheckScript) {
-    & $pkgCheckScript -ModId $ModId -ZipPath $zipPath -StageDir $stageModDir
+    $pkgCheckArgs = @{
+        ModId    = $ModId
+        ZipPath  = $zipPath
+        StageDir = $stageModDir
+    }
+    if ($Configuration -ne "Release") {
+        $pkgCheckArgs["AllowDebugSymbols"] = $true
+    }
+    & $pkgCheckScript @pkgCheckArgs
     if ($LASTEXITCODE -ne 0) {
         throw "分发包审查未通过：$zipPath"
     }
