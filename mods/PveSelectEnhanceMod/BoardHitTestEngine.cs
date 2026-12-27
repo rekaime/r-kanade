@@ -27,6 +27,18 @@ namespace PveSelectEnhanceMod
     }
 
     /// <summary>
+    /// 棋盘点选目标时的动作决策（零 Unity 依赖，便于纯逻辑回归测试）：
+    /// - 选框隐藏且开启「点选自动弹回」时，若目标原本已处于选中状态，保留选中并聚焦镜头+弹回选框，
+    ///   绝不盲目调用原版 onClick 把目标悄悄取消选中并继续隐藏选框；
+    /// - 选框展开态或关闭自动弹回时，完整沿用原版点击切换语义（选中/取消选中）。
+    /// </summary>
+    internal enum BoardClickAction
+    {
+        InvokeNativeToggle = 0,
+        KeepSelectedAndRestore = 1
+    }
+
+    /// <summary>
     /// 轮廓所有权与异步加载竞态纯决策策略（零 Unity 依赖）：
     /// - 当原生 MarkManager 已标记目标（nativeMarked == true）时，模组主动让权，绝不覆写或清除原生高亮；
     /// - 当 SetOutline(true, ...) 首次异步加载材质期间发生离场、隐藏、开启原生标记或关闭开关时，
@@ -35,6 +47,25 @@ namespace PveSelectEnhanceMod
     /// </summary>
     internal static class BoardOutlinePolicy
     {
+        public static BoardClickAction DecideBoardClickAction(
+            bool wasSelected,
+            bool windowHidden,
+            bool autoShowWindow)
+        {
+            if (windowHidden && autoShowWindow && wasSelected)
+                return BoardClickAction.KeepSelectedAndRestore;
+
+            return BoardClickAction.InvokeNativeToggle;
+        }
+
+        public static bool ShouldRestoreHiddenWindow(
+            bool windowHidden,
+            bool autoShowWindow,
+            bool isNowSelected)
+        {
+            return windowHidden && autoShowWindow && isNowSelected;
+        }
+
         public static BoardTargetVisualState ResolveVisualState(bool isHovered, bool isSelected)
         {
             if (isHovered)

@@ -135,7 +135,23 @@ $bdFullOk = $isBackdrop.Invoke($null, @($true, $true, $false, [single]1920, [sin
 $bdBarBlocked = -not $isBackdrop.Invoke($null, @($true, $true, $false, [single]1600, [single]220, [single]1920, [single]1080))
 $bdBtnBlocked = -not $isBackdrop.Invoke($null, @($true, $true, $true, [single]1920, [single]1080, [single]1920, [single]1080))
 
-Assert-True ($vsOk -and $syncApply -and $syncNoop -and $syncInFlightSuppress -and $syncInFlightHoverSuppress -and $syncNativeHandoff -and $syncNativeHandoffInFlight -and $syncHideClear -and $syncHideClearInFlight -and $syncHideUnowned -and $asyncStaleSession -and $asyncHidden -and $asyncNativeTookOver -and $asyncStateChanged -and $asyncFreshOk -and $bdFullOk -and $bdBarBlocked -and $bdBtnBlocked) "BoardOutlinePolicy 原生让权、在途去重防风暴、异步加载竞态清零与全屏遮罩边界判定"
+# 隐藏选框棋盘直点策略：隐藏+开启自动弹回且目标已选时保留选中并弹回选框（绝不静默反选）；展开态或关闭自动弹回时沿用原版切换
+$clickActionEnum = $asm.GetType("PveSelectEnhanceMod.BoardClickAction")
+$decideClick = $policyType.GetMethod("DecideBoardClickAction")
+$shouldRestore = $policyType.GetMethod("ShouldRestoreHiddenWindow")
+$clkToggle = [Enum]::Parse($clickActionEnum, "InvokeNativeToggle")
+$clkKeepRestore = [Enum]::Parse($clickActionEnum, "KeepSelectedAndRestore")
+
+$clickHiddenSelectedAuto = ($decideClick.Invoke($null, @($true, $true, $true)) -eq $clkKeepRestore)
+$clickHiddenUnselectedAuto = ($decideClick.Invoke($null, @($false, $true, $true)) -eq $clkToggle)
+$clickHiddenSelectedNoAuto = ($decideClick.Invoke($null, @($true, $true, $false)) -eq $clkToggle)
+$clickVisibleSelectedAuto = ($decideClick.Invoke($null, @($true, $false, $true)) -eq $clkToggle)
+$restoreHiddenSelected = $shouldRestore.Invoke($null, @($true, $true, $true))
+$restoreHiddenUnselected = -not $shouldRestore.Invoke($null, @($true, $true, $false))
+$restoreVisibleSelected = -not $shouldRestore.Invoke($null, @($false, $true, $true))
+$restoreHiddenNoAuto = -not $shouldRestore.Invoke($null, @($true, $false, $true))
+
+Assert-True ($vsOk -and $syncApply -and $syncNoop -and $syncInFlightSuppress -and $syncInFlightHoverSuppress -and $syncNativeHandoff -and $syncNativeHandoffInFlight -and $syncHideClear -and $syncHideClearInFlight -and $syncHideUnowned -and $asyncStaleSession -and $asyncHidden -and $asyncNativeTookOver -and $asyncStateChanged -and $asyncFreshOk -and $bdFullOk -and $bdBarBlocked -and $bdBtnBlocked -and $clickHiddenSelectedAuto -and $clickHiddenUnselectedAuto -and $clickHiddenSelectedNoAuto -and $clickVisibleSelectedAuto -and $restoreHiddenSelected -and $restoreHiddenUnselected -and $restoreVisibleSelected -and $restoreHiddenNoAuto) "BoardOutlinePolicy 原生让权、在途去重防风暴、异步加载竞态清零、全屏遮罩边界与隐藏态点选保留弹回判定"
 
 # 8) MonsterOrderTracker：ActionWeight 主序 + SpawnSeq 次序（含 ID 回绕、跨怪种同权重交错、Hero 槽位绝对不变）
 $entryType = $asm.GetType("PveSelectEnhanceMod.MonsterOrderSnapshotEntry")

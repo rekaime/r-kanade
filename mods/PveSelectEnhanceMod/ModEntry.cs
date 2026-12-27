@@ -456,10 +456,19 @@ namespace PveSelectEnhanceMod
             if (nativeList == null || nativeList.isDisposed)
                 return;
 
-            // 弹窗存活期间若玩家切换全屏/改分辨率导致原版 list_Monster 坐标或宽高变化，自动同步覆盖层布局
+            // 弹窗存活期间若玩家切换全屏/改分辨率导致原版 list_Monster 坐标或宽高变化，自动同步覆盖层布局与可交互锁
             if (_session != null && ReferenceEquals(_session.NativeList, nativeList))
             {
                 SyncLayoutIfResized(_session);
+                bool allowInteract = nativeList.touchable;
+                if (_session.DisplayList != null && !_session.DisplayList.isDisposed && _session.DisplayList.touchable != allowInteract)
+                {
+                    _session.DisplayList.touchable = allowInteract;
+                }
+                if (_session.BackWidget != null && _session.BackWidget.Root != null && !_session.BackWidget.Root.isDisposed && _session.BackWidget.Root.touchable != allowInteract)
+                {
+                    _session.BackWidget.Root.touchable = allowInteract;
+                }
             }
 
             if (_cfg.EnableBoardClickSelect && _boardSelector != null && _boardSelector.HasSession)
@@ -473,7 +482,15 @@ namespace PveSelectEnhanceMod
                 return;
 
             if (nativeList.numChildren <= 0)
+            {
+                if (_session != null)
+                {
+                    CleanupSession(restoreOriginalToNativeList: false);
+                }
+                CleanupBoardSelector();
+                _lastSeenRenderer = renderer;
                 return;
+            }
 
             _lastSeenRenderer = renderer;
             TryActivateGroupingForCurrentList(window, view, nativeList, renderer);
@@ -536,13 +553,48 @@ namespace PveSelectEnhanceMod
             try
             {
                 bool wasSelected = ReadSelectedPlayerIds(_activeWindow).Contains(candidate.PlayerId);
+                bool wasHidden = IsHiddenByController(_activeView);
+                BoardClickAction clickAction = BoardOutlinePolicy.DecideBoardClickAction(
+                    wasSelected,
+                    wasHidden,
+                    _cfg.BoardSelectAutoShowWindow);
 
-                // 1) 直接复用原版按钮点击回调，走游戏原生 ChooseTarget 选中/取消选中、切镜头与多选上限逻辑
-                candidate.Button.onClick.Call();
+                // 1) 隐藏选框且开启自动弹回时，点到已选目标保留选中并重新聚焦镜头（绝不悄悄反选取消）；其余场景复用原版 onClick
+                if (clickAction == BoardClickAction.KeepSelectedAndRestore)
+                {
+                    try
+                    {
+                        FocusCharacterCameraSafe(candidate.CharacterInst);
+                    }
+                    catch (Exception camEx)
+                    {
+                        Log.Warn("棋盘点选聚焦目标镜头失败，将继续恢复选框：" + camEx.Message);
+                    }
+                }
+                else
+                {
+                    candidate.Button.onClick.Call();
+                }
 
-                bool isNowSelected = ReadSelectedPlayerIds(_activeWindow).Contains(candidate.PlayerId);
+                HashSet<long> selectedAfter = ReadSelectedPlayerIds(_activeWindow);
+                bool isNowSelected = selectedAfter.Contains(candidate.PlayerId);
+                int selectedCountAfter = selectedAfter.Count;
 
-                // 2) 若当前处于折叠会话，自动同步角标并定位到该怪所在视图（仅怪物多怪组展开二级列表并滚入视野高亮）
+                // 2) 若处于隐藏态且点选后目标为已选态，先按配置恢复显示选怪框，确保后续展开二级列表/入场动画/滚动箭头在可见态完成
+                bool restoredWindow = false;
+                if (BoardOutlinePolicy.ShouldRestoreHiddenWindow(wasHidden, _cfg.BoardSelectAutoShowWindow, isNowSelected)
+                    && _activeView != null && _activeView.Hide != null && _activeView.Hide.selectedIndex != 0)
+                {
+                    // Controller.set_selectedIndex(0) 会同步 ApplyController(GearDisplay) 并派发 onChanged 恢复覆盖层
+                    _activeView.Hide.selectedIndex = 0;
+                    if (_session == null && _activeNativeList != null && !_activeNativeList.isDisposed)
+                    {
+                        _activeNativeList.visible = true;
+                    }
+                    restoredWindow = true;
+                }
+
+                // 3) 若当前处于折叠会话，自动同步角标并定位到该怪所在视图（仅怪物多怪组展开二级列表并滚入视野高亮）
                 if (_session != null && _session.DisplayList != null && !_session.DisplayList.isDisposed)
                 {
                     RefreshCategorySelectionBadges(_session);
@@ -580,20 +632,45 @@ namespace PveSelectEnhanceMod
                     {
                         _activeNativeList.ScrollToView(childIdx, false);
                     }
-                }
-
-                // 3) 仅在新选中目标且之前处于隐藏看棋盘状态时，按配置自动恢复显示选怪框，留给玩家核对后点「确认」
-                if (isNowSelected && !wasSelected
-                    && _cfg.BoardSelectAutoShowWindow
-                    && _activeView != null && _activeView.Hide != null && _activeView.Hide.selectedIndex != 0)
-                {
-                    _activeView.Hide.selectedIndex = 0;
+                    InvokeOnScrollItem(_activeWindow);
                 }
 
                 string label = string.IsNullOrWhiteSpace(candidate.OrdinText)
                     ? candidate.DisplayName
                     : (candidate.DisplayName + " " + candidate.OrdinText);
-                Log.Info((isNowSelected ? "棋盘直点选中目标：" : "棋盘直点取消选中目标：") + label + "。");
+
+                if (clickAction == BoardClickAction.KeepSelectedAndRestore)
+                {
+                    Log.Info(string.Format(
+                        "棋盘直点保持已选目标并恢复选框：{0}（恢复显示={1}，已选={2}）。",
+                        label,
+                        restoredWindow,
+                        selectedCountAfter));
+                }
+                else if (isNowSelected)
+                {
+                    Log.Info(string.Format(
+                        "棋盘直点选中目标：{0}（隐藏恢复={1}，已选={2}）。",
+                        label,
+                        restoredWindow,
+                        selectedCountAfter));
+                }
+                else if (!wasSelected)
+                {
+                    Log.Warn(string.Format(
+                        "棋盘直点触发原版回调后目标仍未进入已选列表：{0}（隐藏态={1}，已选={2}）。",
+                        label,
+                        wasHidden,
+                        selectedCountAfter));
+                }
+                else
+                {
+                    Log.Info(string.Format(
+                        "棋盘直点取消选中目标：{0}（隐藏态={1}，已选={2}）。",
+                        label,
+                        wasHidden,
+                        selectedCountAfter));
+                }
             }
             catch (Exception ex)
             {
@@ -715,7 +792,8 @@ namespace PveSelectEnhanceMod
 
             if (!_cfg.EnableMonsterGrouping)
             {
-                nativeList.visible = !IsHiddenByController(view);
+                // 原生 Hide 控制器经由 GearDisplay._internalVisible 管控显隐，非折叠态保持 _visible=true 避免与控制器解耦
+                nativeList.visible = true;
                 Log.Info(string.Format("「怪物折叠」子开关已关闭，保持原版平铺（共 {0} 项）。", childCount));
                 return;
             }
@@ -725,7 +803,7 @@ namespace PveSelectEnhanceMod
 
             if (!plan.ShouldGroup)
             {
-                nativeList.visible = !IsHiddenByController(view);
+                nativeList.visible = true;
                 string skipReason = childCount < _cfg.EffectiveThreshold
                     ? "未达阈值"
                     : (plan.Groups.Count <= 1 ? "仅单一怪种" : "无同类多怪组");
@@ -873,7 +951,7 @@ namespace PveSelectEnhanceMod
                     }
 
                     RestoreOriginalButtons(nativeList, originalButtons);
-                    nativeList.visible = !IsHiddenByController(view);
+                    nativeList.visible = true;
                 }
             }
         }
@@ -1207,14 +1285,27 @@ namespace PveSelectEnhanceMod
             ScrollPane pane = session.DisplayList.scrollPane;
             bool scrollable = !hidden && pane != null && pane.contentWidth > pane.viewWidth + 1f;
 
-            if (session.View.com_LeftArrow != null && !session.View.com_LeftArrow.isDisposed)
-            {
-                session.View.com_LeftArrow.visible = scrollable && pane.percX > 0.01f;
-            }
+            UIBattleMonster_Com_Arrow leftArrow = session.View.com_LeftArrow;
+            UIBattleMonster_Com_Arrow rightArrow = session.View.com_RightArrow;
+            bool leftOk = leftArrow != null && !leftArrow.isDisposed;
+            bool rightOk = rightArrow != null && !rightArrow.isDisposed;
+            if (!leftOk && !rightOk)
+                return;
 
-            if (session.View.com_RightArrow != null && !session.View.com_RightArrow.isDisposed)
+            bool canScrollLeft = scrollable && pane.percX > 0.01f;
+            bool canScrollRight = scrollable && pane.percX < 0.99f;
+
+            // 宿主 UIBattleSelectMonsterWindow 的 com_LeftArrow / com_RightArrow 在原版 onScrollItem 中存在极性反转，
+            // 按实际屏幕横坐标自适应绑定：物理左箭头对应向左可滚(percX>0)，物理右箭头对应向右可滚(percX<1)
+            if (leftOk && rightOk && leftArrow.x > rightArrow.x)
             {
-                session.View.com_RightArrow.visible = scrollable && pane.percX < 0.99f;
+                rightArrow.visible = canScrollLeft;
+                leftArrow.visible = canScrollRight;
+            }
+            else
+            {
+                if (leftOk) leftArrow.visible = canScrollLeft;
+                if (rightOk) rightArrow.visible = canScrollRight;
             }
         }
 
@@ -1270,7 +1361,7 @@ namespace PveSelectEnhanceMod
                     nativeList.EnsureBoundsCorrect();
                     if (nativeList.scrollPane != null)
                         nativeList.scrollPane.SetPosX(0f, false);
-                    nativeList.visible = !IsHiddenByController(session.View);
+                    nativeList.visible = true;
                     InvokeOnScrollItem(session.Window);
                 }
                 else
@@ -1292,7 +1383,7 @@ namespace PveSelectEnhanceMod
                         }
                     }
 
-                    nativeList.visible = !IsHiddenByController(session.View);
+                    nativeList.visible = true;
                 }
             }
         }
@@ -1756,7 +1847,7 @@ namespace PveSelectEnhanceMod
             cloned.SetXY(templateList.x, templateList.y);
             cloned.SetSize(templateList.width, templateList.height);
             cloned.visible = true;
-            cloned.touchable = true;
+            cloned.touchable = templateList.touchable;
             return cloned;
         }
 
@@ -1894,6 +1985,15 @@ namespace PveSelectEnhanceMod
                 return;
 
             MethodOnScrollItem.Invoke(window, null);
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void FocusCharacterCameraSafe(Core.Unit.Character target)
+        {
+            if (target == null || target.vCamera == null)
+                return;
+
+            Cysharp.Threading.Tasks.UniTaskExtensions.Forget(target.SwitchCamera());
         }
 
         private static int ClampInt(int v, int min, int max)
