@@ -9,6 +9,7 @@
   "hiroKillEnabled": true,
   "hiroDodgeEnabled": true,
   "hiroCounterEnabled": true,
+  "hiroWitchPortraitEnabled": false,
   "sherryKillEnabled": true,
   "sherryDodgeEnabled": true,
   "sherryCounterEnabled": true,
@@ -18,67 +19,105 @@
   "_comments": {
     "enabled": {
       "zh-Hans": "启用模组",
-      "en": "Enable mod"
+      "zh-Hant": "啟用模組",
+      "en": "Enable mod",
+      "ja": "MODを有効にする"
     },
     "playbackSpeed": {
       "zh-Hans": "动画播放速度（0.5 ~ 2.0）",
-      "en": "Animation playback speed (0.5..2.0)"
+      "zh-Hant": "動畫播放速度（0.5 ~ 2.0）",
+      "en": "Animation playback speed (0.5..2.0)",
+      "ja": "カットイン再生速度（0.5〜2.0）"
     },
     "opacity": {
       "zh-Hans": "不透明度（0.2 ~ 1.0）",
-      "en": "Opacity (0.2..1.0)"
+      "zh-Hant": "不透明度（0.2 ~ 1.0）",
+      "en": "Opacity (0.2..1.0)",
+      "ja": "不透明度（0.2〜1.0）"
     },
     "audioVolume": {
       "zh-Hans": "碎玻璃音效音量（0.0 ~ 1.0，设为 0 即关闭音效）",
-      "en": "Glass shatter SFX volume (0.0..1.0; set 0 to mute)"
+      "zh-Hant": "碎玻璃音效音量（0.0 ~ 1.0，設為 0 即關閉音效）",
+      "en": "Glass shatter SFX volume (0.0..1.0; set 0 to mute)",
+      "ja": "ガラス破砕SE音量（0.0〜1.0、0でミュート）"
     },
     "emaKillEnabled": {
       "zh-Hans": "【艾玛】启用击杀动画",
-      "en": "[Ema] Enable battle kill cut-in"
+      "zh-Hant": "【艾瑪】啟用擊殺動畫",
+      "en": "[Ema] Enable battle kill cut-in",
+      "ja": "【エマ】撃破カットインを有効にする"
     },
     "emaDodgeEnabled": {
       "zh-Hans": "【艾玛】启用闪避动画",
-      "en": "[Ema] Enable dodge cut-in"
+      "zh-Hant": "【艾瑪】啟用閃避動畫",
+      "en": "[Ema] Enable dodge cut-in",
+      "ja": "【エマ】回避カットインを有効にする"
     },
     "emaCounterEnabled": {
       "zh-Hans": "【艾玛】启用闪避反击动画",
-      "en": "[Ema] Enable dodge counterattack cut-in"
+      "zh-Hant": "【艾瑪】啟用閃避反擊動畫",
+      "en": "[Ema] Enable dodge counterattack cut-in",
+      "ja": "【エマ】回避反撃カットインを有効にする"
     },
     "hiroKillEnabled": {
       "zh-Hans": "【希罗】启用击杀动画",
-      "en": "[Hiro] Enable battle kill cut-in"
+      "zh-Hant": "【希羅】啟用擊殺動畫",
+      "en": "[Hiro] Enable battle kill cut-in",
+      "ja": "【ヒロ】撃破カットインを有効にする"
     },
     "hiroDodgeEnabled": {
       "zh-Hans": "【希罗】启用闪避动画",
-      "en": "[Hiro] Enable dodge cut-in"
+      "zh-Hant": "【希羅】啟用閃避動畫",
+      "en": "[Hiro] Enable dodge cut-in",
+      "ja": "【ヒロ】回避カットインを有効にする"
     },
     "hiroCounterEnabled": {
       "zh-Hans": "【希罗】启用闪避反击动画",
-      "en": "[Hiro] Enable dodge counterattack cut-in"
+      "zh-Hant": "【希羅】啟用閃避反擊動畫",
+      "en": "[Hiro] Enable dodge counterattack cut-in",
+      "ja": "【ヒロ】回避反撃カットインを有効にする"
+    },
+    "hiroWitchPortraitEnabled": {
+      "zh-Hans": "【希罗】使用魔女化立绘",
+      "zh-Hant": "【希羅】使用魔女化立繪",
+      "en": "[Hiro] Use witch-form portraits",
+      "ja": "【ヒロ】魔女化立ち絵を使用する"
     },
     "sherryKillEnabled": {
       "zh-Hans": "【雪莉】启用击杀动画",
-      "en": "[Sherry] Enable battle kill cut-in"
+      "zh-Hant": "【雪莉】啟用擊殺動畫",
+      "en": "[Sherry] Enable battle kill cut-in",
+      "ja": "【シェリー】撃破カットインを有効にする"
     },
     "sherryDodgeEnabled": {
       "zh-Hans": "【雪莉】启用闪避动画",
-      "en": "[Sherry] Enable dodge cut-in"
+      "zh-Hant": "【雪莉】啟用閃避動畫",
+      "en": "[Sherry] Enable dodge cut-in",
+      "ja": "【シェリー】回避カットインを有効にする"
     },
     "sherryCounterEnabled": {
       "zh-Hans": "【雪莉】启用闪避反击动画",
-      "en": "[Sherry] Enable dodge counterattack cut-in"
+      "zh-Hant": "【雪莉】啟用閃避反擊動畫",
+      "en": "[Sherry] Enable dodge counterattack cut-in",
+      "ja": "【シェリー】回避反撃カットインを有効にする"
     },
     "hannaKillEnabled": {
       "zh-Hans": "【汉娜】启用击杀动画",
-      "en": "[Hanna] Enable battle kill cut-in"
+      "zh-Hant": "【漢娜】啟用擊殺動畫",
+      "en": "[Hanna] Enable battle kill cut-in",
+      "ja": "【ハンナ】撃破カットインを有効にする"
     },
     "hannaDodgeEnabled": {
       "zh-Hans": "【汉娜】启用闪避动画",
-      "en": "[Hanna] Enable dodge cut-in"
+      "zh-Hant": "【漢娜】啟用閃避動畫",
+      "en": "[Hanna] Enable dodge cut-in",
+      "ja": "【ハンナ】回避カットインを有効にする"
     },
     "hannaCounterEnabled": {
       "zh-Hans": "【汉娜】启用闪避反击动画",
-      "en": "[Hanna] Enable dodge counterattack cut-in"
+      "zh-Hant": "【漢娜】啟用閃避反擊動畫",
+      "en": "[Hanna] Enable dodge counterattack cut-in",
+      "ja": "【ハンナ】回避反撃カットインを有効にする"
     }
   }
 }

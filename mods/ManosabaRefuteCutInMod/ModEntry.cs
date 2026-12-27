@@ -42,6 +42,9 @@ namespace ManosabaRefuteCutInMod
         private readonly ModConfigModel _cfg = new ModConfigModel();
         private readonly CutInDecisionEngine _decisionEngine = new CutInDecisionEngine();
         private readonly SparklePose[] _sparkleBuffer = new SparklePose[CutInTimelineEvaluator.SparklePoolSize];
+        private readonly WitchParticlePose[] _witchFireBuffer = new WitchParticlePose[CutInTimelineEvaluator.WitchFirePoolSize];
+        private readonly WitchParticlePose[] _witchGlowBuffer = new WitchParticlePose[CutInTimelineEvaluator.WitchGlowPoolSize];
+        private readonly WitchParticlePose[] _witchButterflyBuffer = new WitchParticlePose[CutInTimelineEvaluator.WitchButterflyPoolSize];
 
         private CutInOverlayRenderer _renderer;
         private CutInAudioPlayer _audio;
@@ -58,6 +61,7 @@ namespace ManosabaRefuteCutInMod
         private CutInCharacter _activeCharacter;
         private CutInTriggerKind _activeTriggerKind;
         private CutInPoseVariant _activeVariant;
+        private bool _activeUseWitchForm;
         private float _playTimeSec;
         private float _lastTimelineSec;
         private DateTime _playStartUtc;
@@ -82,7 +86,7 @@ namespace ManosabaRefuteCutInMod
         private bool _playerQueryTripped;
 
         public override string Name => "異議あり！";
-        public override string Version => "1.0.0";
+        public override string Version => "1.1.0";
         public override string Author => "rekaime";
         public override string Description =>
             "魔裁联动角色，击杀、闪避时播放魔裁论破动画";
@@ -106,12 +110,13 @@ namespace ManosabaRefuteCutInMod
             }
 
             Log.Info(string.Format(
-                "異議あり！ v{0} 已就绪（enabled={1}，倍速={2:F2}x，不透明度={3:F2}，音效音量={4:F2}）。",
+                "異議あり！ v{0} 已就绪（enabled={1}，倍速={2:F2}x，不透明度={3:F2}，音效音量={4:F2}，希罗魔女化={5}）。",
                 Version,
                 _cfg.Enabled,
                 _cfg.PlaybackSpeed,
                 _cfg.Opacity,
-                _cfg.AudioVolume));
+                _cfg.AudioVolume,
+                _cfg.HiroWitchPortraitEnabled));
         }
 
         public override void OnConfigChanged()
@@ -147,10 +152,11 @@ namespace ManosabaRefuteCutInMod
                 }
 
                 Log.Info(string.Format(
-                    "配置已热重载（倍速={0:F2}x，不透明度={1:F2}，音效音量={2:F2}）。",
+                    "配置已热重载（倍速={0:F2}x，不透明度={1:F2}，音效音量={2:F2}，希罗魔女化={3}）。",
                     _cfg.PlaybackSpeed,
                     _cfg.Opacity,
-                    _cfg.AudioVolume));
+                    _cfg.AudioVolume,
+                    _cfg.HiroWitchPortraitEnabled));
             }
             catch (Exception ex)
             {
@@ -288,9 +294,33 @@ namespace ManosabaRefuteCutInMod
                     curTl,
                     vw,
                     vh,
-                    _sparkleBuffer);
+                    _sparkleBuffer,
+                    _activeUseWitchForm);
 
-                _renderer.RenderFrame(_activeCharacter, _activeVariant, in frame, _sparkleBuffer);
+                if (_activeUseWitchForm)
+                {
+                    CutInTimelineEvaluator.EvaluateWitchParticles(
+                        _playTimeSec,
+                        curTl,
+                        vw,
+                        vh,
+                        _witchFireBuffer,
+                        _witchGlowBuffer,
+                        _witchButterflyBuffer);
+                    _renderer.RenderFrame(
+                        _activeCharacter,
+                        _activeVariant,
+                        in frame,
+                        _sparkleBuffer,
+                        true,
+                        _witchFireBuffer,
+                        _witchGlowBuffer,
+                        _witchButterflyBuffer);
+                }
+                else
+                {
+                    _renderer.RenderFrame(_activeCharacter, _activeVariant, in frame, _sparkleBuffer);
+                }
                 _consecutiveUpdateFailures = 0;
             }
             catch (Exception ex)
@@ -376,6 +406,9 @@ namespace ManosabaRefuteCutInMod
         private void AttachSceneListenerSafe(out SceneManager attachedMgr)
         {
             attachedMgr = null;
+            if (!SceneManager.hasInstance)
+                return;
+
             SceneManager mgr = SceneManager.inst;
             if (mgr == null || mgr.currentType == null || _onSceneTypeChangedCallback == null)
                 return;
@@ -549,7 +582,8 @@ namespace ManosabaRefuteCutInMod
             try
             {
                 string modDir = Context != null ? Context.Directory : null;
-                if (!_renderer.PrepareForCharacter(modDir, trigger.Character, trigger.Variant, _cfg.Opacity))
+                bool useWitchForm = _cfg.ShouldUseWitchForm(trigger.Character);
+                if (!_renderer.PrepareForCharacter(modDir, trigger.Character, trigger.Variant, _cfg.Opacity, useWitchForm))
                 {
                     StopPlaybackAndHide();
                     return;
@@ -558,6 +592,7 @@ namespace ManosabaRefuteCutInMod
                 _activeCharacter = trigger.Character;
                 _activeTriggerKind = trigger.Kind;
                 _activeVariant = trigger.Variant;
+                _activeUseWitchForm = useWitchForm;
                 _playTimeSec = 0f;
                 _lastTimelineSec = -0.001f;
                 _playStartUtc = DateTime.UtcNow;
@@ -573,8 +608,32 @@ namespace ManosabaRefuteCutInMod
                         0f,
                         vw,
                         vh,
-                        _sparkleBuffer);
-                    _renderer.RenderFrame(trigger.Character, trigger.Variant, in firstFrame, _sparkleBuffer);
+                        _sparkleBuffer,
+                        useWitchForm);
+                    if (useWitchForm)
+                    {
+                        CutInTimelineEvaluator.EvaluateWitchParticles(
+                            0f,
+                            0f,
+                            vw,
+                            vh,
+                            _witchFireBuffer,
+                            _witchGlowBuffer,
+                            _witchButterflyBuffer);
+                        _renderer.RenderFrame(
+                            trigger.Character,
+                            trigger.Variant,
+                            in firstFrame,
+                            _sparkleBuffer,
+                            true,
+                            _witchFireBuffer,
+                            _witchGlowBuffer,
+                            _witchButterflyBuffer);
+                    }
+                    else
+                    {
+                        _renderer.RenderFrame(trigger.Character, trigger.Variant, in firstFrame, _sparkleBuffer);
+                    }
                 }
                 else
                 {
@@ -589,6 +648,10 @@ namespace ManosabaRefuteCutInMod
                 _consecutiveUpdateFailures = 0;
 
                 string charName = CutInDecisionEngine.ResolveDisplayName(trigger.Character);
+                if (useWitchForm)
+                {
+                    charName += "（魔女化）";
+                }
                 string triggerName = CutInDecisionEngine.ResolveTriggerName(trigger.Kind);
                 if (trigger.Kind == CutInTriggerKind.Kill)
                 {
@@ -635,6 +698,7 @@ namespace ManosabaRefuteCutInMod
             _activeCharacter = CutInCharacter.None;
             _activeTriggerKind = CutInTriggerKind.None;
             _activeVariant = CutInPoseVariant.Primary;
+            _activeUseWitchForm = false;
             _playTimeSec = 0f;
             _lastTimelineSec = 0f;
             _firedCrack1 = false;
@@ -781,11 +845,17 @@ namespace ManosabaRefuteCutInMod
             isWatcher = false;
             isReplay = false;
 
-            SceneManager sm = SceneManager.inst;
-            if (sm != null && sm.currentType != null)
+            if (SceneManager.hasInstance)
             {
-                isBattleScene = sm.currentType.Value == SceneType.Battle;
+                SceneManager sm = SceneManager.inst;
+                if (sm != null && sm.currentType != null)
+                {
+                    isBattleScene = sm.currentType.Value == SceneType.Battle;
+                }
             }
+
+            if (!GameLogicManager.hasInstance)
+                return;
 
             GameLogicManager gm = GameLogicManager.inst;
             if (gm == null)

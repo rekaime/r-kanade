@@ -8,6 +8,7 @@ $resSnapType = $asm.GetType("ManosabaRefuteCutInMod.BattleResolutionSnapshot")
 $evalType = $asm.GetType("ManosabaRefuteCutInMod.CutInTimelineEvaluator")
 $glassStageEnum = $asm.GetType("ManosabaRefuteCutInMod.StainedGlassStage")
 $sparkleType = $asm.GetType("ManosabaRefuteCutInMod.SparklePose")
+$witchPartType = $asm.GetType("ManosabaRefuteCutInMod.WitchParticlePose")
 $cfgType = $asm.GetType("ManosabaRefuteCutInMod.ModConfigModel")
 
 $charNone = [Enum]::Parse($charEnum, "None")
@@ -55,7 +56,7 @@ $killFormulaOk = ([bool]$isKillOkFn.Invoke($null, @([int]5, [int]-5))) `
     -and (-not [bool]$isChainKillOkFn.Invoke($null, @([int]0, [int]0, [int]-3)))
 Assert-True ($dodgeFormulaOk -and $killFormulaOk) "CutInDecisionEngine 闪避、直接击杀与联携补刀击杀公式全边界（含 6v6、锁血存活、0伤害与防溢出）"
 
-# 2) 四角色与场景无关双姿态（<char>_primary / <char>_intense）键映射 + 54张运行态贴图存在性 + 白名单作用域
+# 2) 四角色与场景无关双姿态（<char>_primary / <char>_intense）键映射 + 60张运行态贴图存在性 + 白名单作用域
 $resolveCharFn = $engineType.GetMethod("ResolveCharacter")
 $resolveNameFn = $engineType.GetMethod("ResolveDisplayName")
 $resolveTrigNameFn = $engineType.GetMethod("ResolveTriggerName")
@@ -80,26 +81,33 @@ $mapOk = ($resolveCharFn.Invoke($null, @([int]308)) -eq $charEma) `
     -and ($resolveVariantFn.Invoke($null, @($trigKill)) -eq $varIntense) `
     -and ($resolveVariantFn.Invoke($null, @($trigDodge)) -eq $varPrimary) `
     -and ($resolveVariantFn.Invoke($null, @($trigCounter)) -eq $varIntense) `
-    -and ($resolvePortraitFn.Invoke($null, @($charEma, $varPrimary)) -eq "ema_primary") `
-    -and ($resolvePortraitFn.Invoke($null, @($charEma, $varIntense)) -eq "ema_intense") `
-    -and ($resolvePortraitFn.Invoke($null, @($charHiro, $varPrimary)) -eq "hiro_primary") `
-    -and ($resolvePortraitFn.Invoke($null, @($charHiro, $varIntense)) -eq "hiro_intense") `
-    -and ($resolvePortraitFn.Invoke($null, @($charHanna, $varPrimary)) -eq "hanna_primary") `
-    -and ($resolvePortraitFn.Invoke($null, @($charHanna, $varIntense)) -eq "hanna_intense") `
-    -and ($resolvePortraitFn.Invoke($null, @($charSherry, $varPrimary)) -eq "sherry_primary") `
-    -and ($resolvePortraitFn.Invoke($null, @($charSherry, $varIntense)) -eq "sherry_intense") `
-    -and ($resolveLumFn.Invoke($null, @($charEma, $varPrimary)) -eq "ema_lum") `
-    -and ($resolveLumFn.Invoke($null, @($charHiro, $varIntense)) -eq "hiro_lum") `
-    -and ($resolveLumFn.Invoke($null, @($charHanna, $varPrimary)) -eq "hanna_primary_lum") `
-    -and ($resolveLumFn.Invoke($null, @($charHanna, $varIntense)) -eq "hanna_intense_lum") `
-    -and ($resolveLumFn.Invoke($null, @($charSherry, $varPrimary)) -eq "sherry_primary_lum") `
-    -and ($resolveLumFn.Invoke($null, @($charSherry, $varIntense)) -eq "sherry_intense_lum") `
-    -and ($resolveShadowFn.Invoke($null, @($charEma, $varPrimary)) -eq "ema_shadow") `
-    -and ($resolveShadowFn.Invoke($null, @($charHiro, $varIntense)) -eq "hiro_shadow") `
-    -and ($resolveShadowFn.Invoke($null, @($charHanna, $varPrimary)) -eq "hanna_primary_shadow") `
-    -and ($resolveShadowFn.Invoke($null, @($charHanna, $varIntense)) -eq "hanna_intense_shadow") `
-    -and ($resolveShadowFn.Invoke($null, @($charSherry, $varPrimary)) -eq "sherry_primary_shadow") `
-    -and ($resolveShadowFn.Invoke($null, @($charSherry, $varIntense)) -eq "sherry_intense_shadow")
+    -and ($resolvePortraitFn.Invoke($null, @($charEma, $varPrimary, $false)) -eq "ema_primary") `
+    -and ($resolvePortraitFn.Invoke($null, @($charEma, $varIntense, $false)) -eq "ema_intense") `
+    -and ($resolvePortraitFn.Invoke($null, @($charEma, $varPrimary, $true)) -eq "ema_primary") `
+    -and ($resolvePortraitFn.Invoke($null, @($charHiro, $varPrimary, $false)) -eq "hiro_primary") `
+    -and ($resolvePortraitFn.Invoke($null, @($charHiro, $varIntense, $false)) -eq "hiro_intense") `
+    -and ($resolvePortraitFn.Invoke($null, @($charHiro, $varPrimary, $true)) -eq "hiro_witch_primary") `
+    -and ($resolvePortraitFn.Invoke($null, @($charHiro, $varIntense, $true)) -eq "hiro_witch_intense") `
+    -and ($resolvePortraitFn.Invoke($null, @($charHanna, $varPrimary, $false)) -eq "hanna_primary") `
+    -and ($resolvePortraitFn.Invoke($null, @($charHanna, $varIntense, $true)) -eq "hanna_intense") `
+    -and ($resolvePortraitFn.Invoke($null, @($charSherry, $varPrimary, $false)) -eq "sherry_primary") `
+    -and ($resolvePortraitFn.Invoke($null, @($charSherry, $varIntense, $true)) -eq "sherry_intense") `
+    -and ($resolveLumFn.Invoke($null, @($charEma, $varPrimary, $true)) -eq "ema_lum") `
+    -and ($resolveLumFn.Invoke($null, @($charHiro, $varIntense, $false)) -eq "hiro_lum") `
+    -and ($resolveLumFn.Invoke($null, @($charHiro, $varPrimary, $true)) -eq "hiro_witch_lum") `
+    -and ($resolveLumFn.Invoke($null, @($charHiro, $varIntense, $true)) -eq "hiro_witch_lum") `
+    -and ($resolveLumFn.Invoke($null, @($charHanna, $varPrimary, $false)) -eq "hanna_primary_lum") `
+    -and ($resolveLumFn.Invoke($null, @($charHanna, $varIntense, $false)) -eq "hanna_intense_lum") `
+    -and ($resolveLumFn.Invoke($null, @($charSherry, $varPrimary, $false)) -eq "sherry_primary_lum") `
+    -and ($resolveLumFn.Invoke($null, @($charSherry, $varIntense, $false)) -eq "sherry_intense_lum") `
+    -and ($resolveShadowFn.Invoke($null, @($charEma, $varPrimary, $true)) -eq "ema_shadow") `
+    -and ($resolveShadowFn.Invoke($null, @($charHiro, $varIntense, $false)) -eq "hiro_shadow") `
+    -and ($resolveShadowFn.Invoke($null, @($charHiro, $varPrimary, $true)) -eq "hiro_witch_shadow") `
+    -and ($resolveShadowFn.Invoke($null, @($charHiro, $varIntense, $true)) -eq "hiro_witch_shadow") `
+    -and ($resolveShadowFn.Invoke($null, @($charHanna, $varPrimary, $false)) -eq "hanna_primary_shadow") `
+    -and ($resolveShadowFn.Invoke($null, @($charHanna, $varIntense, $false)) -eq "hanna_intense_shadow") `
+    -and ($resolveShadowFn.Invoke($null, @($charSherry, $varPrimary, $false)) -eq "sherry_primary_shadow") `
+    -and ($resolveShadowFn.Invoke($null, @($charSherry, $varIntense, $false)) -eq "sherry_intense_shadow")
 
 $dataDir = Join-Path $repoRoot "mods\ManosabaRefuteCutInMod\data"
 $assetsOk = (Test-Path -LiteralPath (Join-Path $dataDir "white.png")) `
@@ -107,16 +115,24 @@ $assetsOk = (Test-Path -LiteralPath (Join-Path $dataDir "white.png")) `
     -and (Test-Path -LiteralPath (Join-Path $dataDir "shared_glass_lum.png")) `
     -and (Test-Path -LiteralPath (Join-Path $dataDir "shared_glass_kira.png")) `
     -and (Test-Path -LiteralPath (Join-Path $dataDir "hiro_glass_lum.png")) `
-    -and (Test-Path -LiteralPath (Join-Path $dataDir "ema_glass_kira.png"))
+    -and (Test-Path -LiteralPath (Join-Path $dataDir "ema_glass_kira.png")) `
+    -and (Test-Path -LiteralPath (Join-Path $dataDir "witch_butterfly_0.png")) `
+    -and (Test-Path -LiteralPath (Join-Path $dataDir "witch_butterfly_1.png")) `
+    -and (Test-Path -LiteralPath (Join-Path $dataDir "witch_butterfly_2.png")) `
+    -and (Test-Path -LiteralPath (Join-Path $dataDir "witch_butterfly_3.png")) `
+    -and (Test-Path -LiteralPath (Join-Path $dataDir "witch_spark.png")) `
+    -and (Test-Path -LiteralPath (Join-Path $dataDir "witch_glow.png"))
 foreach ($pair in @(@($charEma, "ema_"), @($charHiro, "hiro_"), @($charHanna, "hanna_"), @($charSherry, "sherry_"))) {
     $cVal = $pair[0]; $pfx = $pair[1]
     foreach ($suf in @("bg", "glass_001", "glass_002", "glass_003", "frag_001", "frag_002")) {
         if (-not (Test-Path -LiteralPath (Join-Path $dataDir ($pfx + $suf + ".png")))) { $assetsOk = $false }
     }
     foreach ($v in @($varPrimary, $varIntense)) {
-        foreach ($fn in @($resolvePortraitFn, $resolveLumFn, $resolveShadowFn)) {
-            $k = [string]$fn.Invoke($null, @($cVal, $v))
-            if ([string]::IsNullOrEmpty($k) -or -not (Test-Path -LiteralPath (Join-Path $dataDir ($k + ".png")))) { $assetsOk = $false }
+        foreach ($wf in @($false, $true)) {
+            foreach ($fn in @($resolvePortraitFn, $resolveLumFn, $resolveShadowFn)) {
+                $k = [string]$fn.Invoke($null, @($cVal, $v, $wf))
+                if ([string]::IsNullOrEmpty($k) -or -not (Test-Path -LiteralPath (Join-Path $dataDir ($k + ".png")))) { $assetsOk = $false }
+            }
         }
     }
 }
@@ -127,7 +143,7 @@ $scopeOk = ([bool]$isScopeFn.Invoke($null, @($true, $true, $true, $false, $false
     -and (-not [bool]$isScopeFn.Invoke($null, @($true, $true, $false, $false, $false))) `
     -and (-not [bool]$isScopeFn.Invoke($null, @($true, $true, $true, $true, $false))) `
     -and (-not [bool]$isScopeFn.Invoke($null, @($true, $true, $true, $false, $true)))
-Assert-True ($mapOk -and $assetsOk -and $scopeOk) "四角色(305~308)/<char>_primary 与 intense 贴图键映射、50张去重运行态贴图存在性与白名单作用域隔离"
+Assert-True ($mapOk -and $assetsOk -and $scopeOk) "四角色(305~308)/希罗魔女化双态贴图键映射、60张运行态贴图存在性与白名单作用域隔离"
 
 # 3) 单一收口三场景裁决：闪避、闪避反击、战斗击杀、反击后接击杀（含复用 BattleId）及全部非法边界拦截
 $eng = [Activator]::CreateInstance($engineType)
@@ -261,28 +277,37 @@ $tMapEnd = [single]$mapTimeFn.Invoke($null, @([single]2.20))
 $tMapNan = [single]$mapTimeFn.Invoke($null, @([single]::NaN))
 
 $spArr = [Array]::CreateInstance($sparkleType, 24)
-$frFlash1 = $evalFrameFn.Invoke($null, @($charEma, [single]0.05, [single]1920, [single]1080, $spArr))
-$frIntact = $evalFrameFn.Invoke($null, @($charEma, [single]0.55, [single]1920, [single]1080, $spArr))
-$frCrack = $evalFrameFn.Invoke($null, @($charHiro, [single]1.10, [single]1920, [single]1080, $spArr))
-$frFlash2 = $evalFrameFn.Invoke($null, @($charHiro, [single]1.3333, [single]1920, [single]1080, $spArr))
-$frPeak = $evalFrameFn.Invoke($null, @($charHiro, [single]1.85, [single]1920, [single]1080, $spArr))
-$frHanna = $evalFrameFn.Invoke($null, @($charHanna, [single]1.56, [single]1920, [single]1080, $spArr))
-$frSherry = $evalFrameFn.Invoke($null, @($charSherry, [single]1.56, [single]1920, [single]1080, $spArr))
+$frFlash1 = $evalFrameFn.Invoke($null, @($charEma, [single]0.05, [single]1920, [single]1080, $spArr, $false))
+$frIntact = $evalFrameFn.Invoke($null, @($charEma, [single]0.55, [single]1920, [single]1080, $spArr, $false))
+$frCrack = $evalFrameFn.Invoke($null, @($charHiro, [single]1.10, [single]1920, [single]1080, $spArr, $false))
+$frFlash2 = $evalFrameFn.Invoke($null, @($charHiro, [single]1.3333, [single]1920, [single]1080, $spArr, $false))
+$frPeak = $evalFrameFn.Invoke($null, @($charHiro, [single]1.85, [single]1920, [single]1080, $spArr, $false))
+$frHiroWitch = $evalFrameFn.Invoke($null, @($charHiro, [single]1.85, [single]1920, [single]1080, $spArr, $true))
+$frEmaWitchIgnored = $evalFrameFn.Invoke($null, @($charEma, [single]0.55, [single]1920, [single]1080, $spArr, $true))
+$frHanna = $evalFrameFn.Invoke($null, @($charHanna, [single]1.56, [single]1920, [single]1080, $spArr, $false))
+$frSherry = $evalFrameFn.Invoke($null, @($charSherry, [single]1.56, [single]1920, [single]1080, $spArr, $false))
 $activeSparkles = 0
 for ($si = 0; $si -lt $spArr.Length; $si++) { if ($spArr[$si].Visible) { $activeSparkles++ } }
-$frEnd = $evalFrameFn.Invoke($null, @($charEma, [single]3.333, [single]1920, [single]1080, $spArr))
-$frUltrawide = $evalFrameFn.Invoke($null, @($charEma, [single]1.85, [single]3840, [single]1080, $spArr))
+$frEnd = $evalFrameFn.Invoke($null, @($charEma, [single]3.333, [single]1920, [single]1080, $spArr, $false))
+$frUltrawide = $evalFrameFn.Invoke($null, @($charEma, [single]1.85, [single]3840, [single]1080, $spArr, $false))
 $ppwFn = $evalType.GetMethod("ComputePixelsPerWorldUnit")
 $ppwNan = [single]$ppwFn.Invoke($null, @([single]::NaN, [single]1080))
 $ppwInf = [single]$ppwFn.Invoke($null, @([single]1920, [single]::PositiveInfinity))
-$frNan = $evalFrameFn.Invoke($null, @($charEma, [single]::NaN, [single]::PositiveInfinity, [single]::NaN, $spArr))
-$frNone = $evalFrameFn.Invoke($null, @($charNone, [single]1.56, [single]1920, [single]1080, $spArr))
+$frNan = $evalFrameFn.Invoke($null, @($charEma, [single]::NaN, [single]::PositiveInfinity, [single]::NaN, $spArr, $false))
+$frNone = $evalFrameFn.Invoke($null, @($charNone, [single]1.56, [single]1920, [single]1080, $spArr, $false))
 $noneSparklesCleared = $true
 for ($si = 0; $si -lt $spArr.Length; $si++) { if ($spArr[$si].Visible) { $noneSparklesCleared = $false } }
 
 $stIntact = [Enum]::Parse($glassStageEnum, "Intact001")
 $stCrack = [Enum]::Parse($glassStageEnum, "Cracked002")
 $stShatter = [Enum]::Parse($glassStageEnum, "Shattered003")
+
+$witchGeoOk = $frHiroWitch.CharPortrait.Visible -and $frHiroWitch.CharLum.Visible -and $frHiroWitch.CharShadow.Visible `
+    -and ($frHiroWitch.CharPortrait.CenterY -lt $frPeak.CharPortrait.CenterY) `
+    -and ($frHiroWitch.CharPortrait.CenterX -gt $frPeak.CharPortrait.CenterX) `
+    -and ($frHiroWitch.CharLum.Height -gt $frHiroWitch.CharPortrait.Height) `
+    -and ([Math]::Abs($frEmaWitchIgnored.CharPortrait.CenterX - $frIntact.CharPortrait.CenterX) -lt 0.001) `
+    -and ([Math]::Abs($frEmaWitchIgnored.CharPortrait.CenterY - $frIntact.CharPortrait.CenterY) -lt 0.001)
 
 $customGeoOk = $frHanna.CharPortrait.Visible -and $frHanna.CharLum.Visible -and $frHanna.CharShadow.Visible -and $frHanna.Frag001.Visible `
     -and ($frHanna.CharLum.Height -gt $frHanna.CharPortrait.Height) `
@@ -293,6 +318,7 @@ $customGeoOk = $frHanna.CharPortrait.Visible -and $frHanna.CharLum.Visible -and 
     -and ($frSherry.CharLum.Alpha -gt 0.40) -and ($frSherry.CharLum.Alpha -le 0.56) `
     -and ($frSherry.CharShadow.CenterX -lt $frSherry.CharPortrait.CenterX) `
     -and ([Math]::Abs($frSherry.CharPortrait.Width - $frSherry.CharPortrait.Height) -lt 1.0) `
+    -and $witchGeoOk `
     -and (-not $frNone.CharPortrait.Visible) -and ($frNone.BgAlpha -eq 0.0) -and $noneSparklesCleared
 
 $tlOk = $pacingRemoved -and ([Math]::Abs($durVal - 2.200) -lt 0.001) `
@@ -305,16 +331,90 @@ $tlOk = $pacingRemoved -and ([Math]::Abs($durVal - 2.200) -lt 0.001) `
     -and ($frUltrawide.GlassBanner.Width -ge 3840.0) `
     -and ($ppwNan -eq 1.0) -and ($ppwInf -eq 1.0) `
     -and (-not [single]::IsNaN($frNan.TimelineSec)) -and (-not [single]::IsNaN($frNan.BgAlpha)) -and (-not [single]::IsNaN($frNan.GlassBanner.Width))
-Assert-True $tlOk ("CutInTimelineEvaluator 紧凑独占时间轴(2.20s)、四角色几何、双白闪、玻璃三态、星光({0}颗)、32:9 铺满与 NaN 防呆" -f $activeSparkles)
+Assert-True $tlOk ("CutInTimelineEvaluator 紧凑独占时间轴(2.20s)、四角色+希罗魔女化防顶角几何、双白闪、玻璃三态、星光({0}颗)、32:9 铺满与 NaN 防呆" -f $activeSparkles)
+
+# 5.5) 魔女化希罗三组专属粒子（火星 / 暗红氛围光晕 / 黑红振翅蝴蝶）确定性求值、退场连续性、全槽激活与异常防呆
+$evalWitchFn = $evalType.GetMethod("EvaluateWitchParticles")
+$wfArr = [Array]::CreateInstance($witchPartType, 40)
+$wgArr = [Array]::CreateInstance($witchPartType, 8)
+$wbArr = [Array]::CreateInstance($witchPartType, 14)
+[void]$evalWitchFn.Invoke($null, @([single]1.65, [single]1.65, [single]1920, [single]1080, $wfArr, $wgArr, $wbArr))
+
+$activeFire = 0; $activeGlow = 0; $activeBf = 0; $partRangeOk = $true
+for ($i = 0; $i -lt $wfArr.Length; $i++) {
+    if ($wfArr[$i].Visible) {
+        $activeFire++
+        if ($wfArr[$i].Width -le 0 -or $wfArr[$i].Height -le 0 -or $wfArr[$i].Alpha -le 0 -or $wfArr[$i].Alpha -gt 1) { $partRangeOk = $false }
+    }
+}
+for ($i = 0; $i -lt $wgArr.Length; $i++) {
+    if ($wgArr[$i].Visible) {
+        $activeGlow++
+        if ($wgArr[$i].Alpha -le 0 -or $wgArr[$i].Alpha -gt 0.30 -or $wgArr[$i].R -le $wgArr[$i].G) { $partRangeOk = $false }
+    }
+}
+for ($i = 0; $i -lt $wbArr.Length; $i++) {
+    if ($wbArr[$i].Visible) {
+        $activeBf++
+        if ($wbArr[$i].FrameIndex -lt 0 -or $wbArr[$i].FrameIndex -gt 3 -or $wbArr[$i].G -ne 0 -or $wbArr[$i].B -ne 0) { $partRangeOk = $false }
+    }
+}
+
+# 验证全部 14 个蝴蝶槽在 [0..2.20s] 内均至少激活一次（无死槽），且 Grow[0..1] 在入场前(t<0.0833)与退场后(t>3.1667)均不可见（防横向瞬移）
+$bfEverVis = New-Object bool[] 14
+for ($ms = 0; $ms -le 220; $ms += 2) {
+    $ptScan = [single]($ms / 100.0)
+    $tlScan = [single]$mapTimeFn.Invoke($null, @($ptScan))
+    [void]$evalWitchFn.Invoke($null, @($ptScan, $tlScan, [single]1920, [single]1080, $wfArr, $wgArr, $wbArr))
+    for ($bi = 0; $bi -lt 14; $bi++) { if ($wbArr[$bi].Visible) { $bfEverVis[$bi] = $true } }
+}
+$allBfSlotsUsed = ($bfEverVis -notcontains $false)
+
+[void]$evalWitchFn.Invoke($null, @([single]0.05, [single]0.05, [single]1920, [single]1080, $wfArr, $wgArr, $wbArr))
+$growPreEntryOff = (-not $wgArr[0].Visible) -and (-not $wgArr[1].Visible)
+[void]$evalWitchFn.Invoke($null, @([single]2.11, [single]3.1723, [single]1920, [single]1080, $wfArr, $wgArr, $wbArr))
+$growPostExitOff = (-not $wgArr[0].Visible) -and (-not $wgArr[1].Visible)
+
+# 退场末端 (timeline=3.333) 与各类非法输入（NaN/Inf/小画布/null缓冲）必须安全清零不抛异常
+[void]$evalWitchFn.Invoke($null, @([single]2.20, [single]3.333, [single]1920, [single]1080, $wfArr, $wgArr, $wbArr))
+$endCleared = $true
+foreach ($arr in @($wfArr, $wgArr, $wbArr)) { for ($i = 0; $i -lt $arr.Length; $i++) { if ($arr[$i].Visible) { $endCleared = $false } } }
+
+$badInputsCleared = $true
+foreach ($bad in @(
+    @([single]::NaN, [single]1.65, [single]1920, [single]1080),
+    @([single]1.65, [single]::NaN, [single]1920, [single]1080),
+    @([single]1.65, [single]::PositiveInfinity, [single]1920, [single]1080),
+    @([single]1.65, [single]1.65, [single]1, [single]1080)
+)) {
+    [void]$evalWitchFn.Invoke($null, @([single]1.65, [single]1.65, [single]1920, [single]1080, $wfArr, $wgArr, $wbArr))
+    [void]$evalWitchFn.Invoke($null, @($bad[0], $bad[1], $bad[2], $bad[3], $wfArr, $wgArr, $wbArr))
+    foreach ($arr in @($wfArr, $wgArr, $wbArr)) { for ($i = 0; $i -lt $arr.Length; $i++) { if ($arr[$i].Visible) { $badInputsCleared = $false } } }
+}
+[void]$evalWitchFn.Invoke($null, @([single]1.65, [single]1.65, [single]1920, [single]1080, $null, $null, $null))
+
+Assert-True ($activeFire -gt 0 -and $activeGlow -gt 0 -and $activeBf -gt 0 -and $partRangeOk -and $allBfSlotsUsed -and $growPreEntryOff -and $growPostExitOff -and $endCleared -and $badInputsCleared) ("EvaluateWitchParticles 火星({0})/暗红光晕({1})/黑红蝴蝶({2})求值、14槽全激活、Grow入退场防瞬移与全异常防呆" -f $activeFire, $activeGlow, $activeBf)
 
 # 6) ModConfigModel：精简旧键验证、12 项分角色分触发开关路由、总开关覆盖与浮点钳位
 $cfg = [Activator]::CreateInstance($cfgType)
 $isTrigFn = $cfgType.GetMethod("IsTriggerEnabled")
+$shouldWitchFn = $cfgType.GetMethod("ShouldUseWitchForm")
 $clampFn = $cfgType.GetMethod("ClampFloat", [System.Reflection.BindingFlags]"NonPublic,Static")
 $removedOldProps = ($cfgType.GetProperty("PacingMode") -eq $null) `
     -and ($cfgType.GetProperty("ResolvedPacingMode") -eq $null) `
     -and ($cfgType.GetProperty("EnableAudio") -eq $null) `
     -and ($cfgType.GetMethod("ParsePacingMode") -eq $null)
+
+$witchDefaultOff = (-not [bool]$cfgType.GetProperty("HiroWitchPortraitEnabled").GetValue($cfg)) `
+    -and (-not [bool]$shouldWitchFn.Invoke($cfg, @($charHiro))) `
+    -and (-not [bool]$shouldWitchFn.Invoke($cfg, @($charEma)))
+$cfgType.GetProperty("HiroWitchPortraitEnabled").SetValue($cfg, $true)
+$witchToggleScoped = ([bool]$shouldWitchFn.Invoke($cfg, @($charHiro))) `
+    -and (-not [bool]$shouldWitchFn.Invoke($cfg, @($charEma))) `
+    -and (-not [bool]$shouldWitchFn.Invoke($cfg, @($charHanna))) `
+    -and (-not [bool]$shouldWitchFn.Invoke($cfg, @($charSherry))) `
+    -and (-not [bool]$shouldWitchFn.Invoke($cfg, @($charNone)))
+$cfgType.GetProperty("HiroWitchPortraitEnabled").SetValue($cfg, $false)
 
 $allDefaultOn = $true
 foreach ($c in @($charEma, $charHiro, $charSherry, $charHanna)) {
@@ -359,4 +459,4 @@ $clampOk = ($clampFn.Invoke($null, @([single]::NaN, [single]0.0, [single]1.0, [s
     -and ($clampFn.Invoke($null, @([single]0.0, [single]0.0, [single]1.0, [single]0.4)) -eq [single]0.0) `
     -and ($clampFn.Invoke($null, @([single]9.9, [single]0.5, [single]2.0, [single]1.0)) -eq [single]2.0)
 
-Assert-True ($removedOldProps -and $allDefaultOn -and $noneBlocked -and $perSwitchOk -and $masterOffBlocksAll -and $clampOk) "ModConfigModel 移除旧键、12 项分角色分触发开关路由、总开关阻断与浮点钳位"
+Assert-True ($removedOldProps -and $witchDefaultOff -and $witchToggleScoped -and $allDefaultOn -and $noneBlocked -and $perSwitchOk -and $masterOffBlocksAll -and $clampOk) "ModConfigModel 移除旧键、希罗魔女化默认关闭与仅限希罗隔离、12 项分角色分触发开关路由、总开关阻断与浮点钳位"

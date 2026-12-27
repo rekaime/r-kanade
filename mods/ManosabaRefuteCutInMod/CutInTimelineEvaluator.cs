@@ -57,6 +57,47 @@ namespace ManosabaRefuteCutInMod
         }
     }
 
+    public readonly struct WitchParticlePose
+    {
+        public readonly bool Visible;
+        public readonly float CenterX;
+        public readonly float CenterY;
+        public readonly float Width;
+        public readonly float Height;
+        public readonly float RotationDeg;
+        public readonly float R;
+        public readonly float G;
+        public readonly float B;
+        public readonly float Alpha;
+        public readonly int FrameIndex;
+
+        public WitchParticlePose(
+            bool visible,
+            float centerX,
+            float centerY,
+            float width,
+            float height,
+            float rotationDeg,
+            float r,
+            float g,
+            float b,
+            float alpha,
+            int frameIndex)
+        {
+            Visible = visible;
+            CenterX = centerX;
+            CenterY = centerY;
+            Width = width;
+            Height = height;
+            RotationDeg = rotationDeg;
+            R = r;
+            G = g;
+            B = b;
+            Alpha = alpha;
+            FrameIndex = frameIndex;
+        }
+    }
+
     public struct CutInFrameState
     {
         public float TimelineSec;
@@ -85,6 +126,9 @@ namespace ManosabaRefuteCutInMod
         public const float Crack1TimelineSec = 0.750f;
         public const float Crack2TimelineSec = 1.250f;
         public const int SparklePoolSize = 24;
+        public const int WitchFirePoolSize = 40;
+        public const int WitchGlowPoolSize = 8;
+        public const int WitchButterflyPoolSize = 14;
 
         public const float ViewCenterX = 0.000f;
         public const float ViewCenterY = 0.000f;
@@ -170,6 +214,30 @@ namespace ManosabaRefuteCutInMod
             1.130f * 0.7f, 0.330f * 0.7f, 15.007f, 18.913f, 0.48f,
             -0.240f, -0.200f, 25.970f, 12.900f);
 
+        // 魔女化希罗官方 Prefab（ObjectionCutIn_CreatureHiro）实测标定：
+        // 头顶双黑角需 y 下移（0.92->0.57）、x 微右移（2.62->3.07）防顶出屏幕上沿。
+        private static readonly CharacterGeometryProfile HiroWitchGeometry = new CharacterGeometryProfile(
+            3.070f * 0.7f, 0.570f * 0.7f, 14.924f, 19.334f,
+            3.070f * 0.7f, 0.570f * 0.7f, 17.029f, 21.435f,
+            1.580f * 0.7f, -0.020f * 0.7f, 15.063f, 20.203f, 0.48f,
+            -0.240f, -0.200f, 25.970f, 12.900f);
+
+        private static readonly float[] WitchButterflySpawnTimes =
+        {
+            0.00f, 0.02f, 0.50f, 0.52f,
+            0.08f, 0.28f, 0.48f, 0.68f,
+            0.88f, 1.08f, 1.28f, 1.48f,
+            1.68f, 1.88f
+        };
+
+        private static readonly int[] WitchButterflySeeds =
+        {
+            101, 102, 103, 104,
+            200, 201, 202, 203,
+            204, 205, 206, 207,
+            208, 209
+        };
+
         private static readonly CharacterGeometryProfile HannaGeometry = new CharacterGeometryProfile(
             3.151f, 0.318f, 14.131f, 16.928f,
             3.151f, 0.318f, 15.586f, 18.303f,
@@ -182,7 +250,10 @@ namespace ManosabaRefuteCutInMod
             -0.728f, 0.139f, 16.612f, 16.612f, 0.50f,
             -1.800f, -1.140f, 42.040f, 21.020f);
 
-        private static bool TryGetGeometryProfile(CutInCharacter character, out CharacterGeometryProfile profile)
+        private static bool TryGetGeometryProfile(
+            CutInCharacter character,
+            bool useWitchForm,
+            out CharacterGeometryProfile profile)
         {
             switch (character)
             {
@@ -190,7 +261,7 @@ namespace ManosabaRefuteCutInMod
                     profile = EmaGeometry;
                     return true;
                 case CutInCharacter.Hiro:
-                    profile = HiroGeometry;
+                    profile = useWitchForm ? HiroWitchGeometry : HiroGeometry;
                     return true;
                 case CutInCharacter.Hanna:
                     profile = HannaGeometry;
@@ -293,9 +364,10 @@ namespace ManosabaRefuteCutInMod
             float timelineSec,
             float canvasWidth,
             float canvasHeight,
-            SparklePose[] sparkleOut)
+            SparklePose[] sparkleOut,
+            bool useWitchForm = false)
         {
-            if (!TryGetGeometryProfile(character, out CharacterGeometryProfile geo))
+            if (!TryGetGeometryProfile(character, useWitchForm, out CharacterGeometryProfile geo))
             {
                 if (sparkleOut != null)
                 {
@@ -488,6 +560,327 @@ namespace ManosabaRefuteCutInMod
             }
 
             return state;
+        }
+
+        /// <summary>
+        /// 确定性零分配求值魔女化希罗（ObjectionCutIn_CreatureHiro）三组专属粒子：
+        /// - fireOut（SortOrder 250）：全屏飞溅细碎火星（明黄->亮橙->炽橙红->暗烬红，沿速度微拉长旋转）；
+        /// - glowOut（SortOrder 292）：人物背后呼吸暗红辉光（Grow）与全屏暗红氛围光斑（Grow2）；
+        /// - butterflyOut（SortOrder 305）：前景黑红四帧扑翼蝴蝶（鲜红->暗血红->纯黑剪影向上盘旋飞升）。
+        /// </summary>
+        public static void EvaluateWitchParticles(
+            float playTimeSec,
+            float timelineSec,
+            float canvasWidth,
+            float canvasHeight,
+            WitchParticlePose[] fireOut,
+            WitchParticlePose[] glowOut,
+            WitchParticlePose[] butterflyOut)
+        {
+            bool invalidInputs = float.IsNaN(playTimeSec) || float.IsInfinity(playTimeSec) || playTimeSec < 0f
+                || float.IsNaN(timelineSec) || float.IsInfinity(timelineSec) || timelineSec < 0f
+                || float.IsNaN(canvasWidth) || float.IsInfinity(canvasWidth) || canvasWidth <= 1f
+                || float.IsNaN(canvasHeight) || float.IsInfinity(canvasHeight) || canvasHeight <= 1f;
+
+            if (invalidInputs)
+            {
+                ClearWitchBuffer(fireOut);
+                ClearWitchBuffer(glowOut);
+                ClearWitchBuffer(butterflyOut);
+                return;
+            }
+
+            float pt = playTimeSec > DurationSec ? DurationSec : playTimeSec;
+            float t = timelineSec > TimelineAxisEndSec ? TimelineAxisEndSec : timelineSec;
+            float ppw = ComputePixelsPerWorldUnit(canvasWidth, canvasHeight);
+            float fadeEnd = t >= 2.850f ? (1f - SmoothStep(2.850f, 3.250f, t)) : 1f;
+
+            // 1. Fire sparks (SortOrder 250 — between stained glass 200 and character shadow 290)
+            if (fireOut != null)
+            {
+                int fireCount = fireOut.Length < WitchFirePoolSize ? fireOut.Length : WitchFirePoolSize;
+                for (int i = 0; i < fireOut.Length; i++)
+                {
+                    if (i >= fireCount || fadeEnd <= 0.005f)
+                    {
+                        fireOut[i] = default;
+                        continue;
+                    }
+
+                    float life = 0.90f + Hash01(i, 1) * 0.55f;
+                    float stride = life + 0.08f;
+                    float t0 = (i / (float)WitchFirePoolSize) * 1.15f;
+                    if (pt < t0)
+                    {
+                        fireOut[i] = default;
+                        continue;
+                    }
+
+                    float rel = pt - t0;
+                    int cycle = (int)(rel / stride);
+                    float age = rel - cycle * stride;
+                    if (age < 0f || age > life)
+                    {
+                        fireOut[i] = default;
+                        continue;
+                    }
+
+                    int seed = i * 17 + cycle * 97;
+                    float p = age / life;
+                    float x0 = -1.17f + (Hash01(seed, 2) - 0.5f) * 25.0f;
+                    float y0 = -0.04f + (Hash01(seed, 3) - 0.5f) * 19.0f;
+                    float phase = Hash01(seed, 4) * 6.283185f;
+                    float driftDir = (Hash01(seed, 5) - 0.5f) * 2.6f;
+
+                    float vy = 1.6f + 3.2f * (1f - (float)Math.Exp(-age * 1.1f)) + (float)Math.Cos(age * 4.5f + phase) * 0.7f;
+                    float vx = driftDir + (float)Math.Sin(age * 5.2f + phase) * 1.4f;
+                    float px = x0 + driftDir * age + (float)Math.Sin(age * 3.8f + phase) * 0.65f;
+                    float py = y0 + 1.4f * age + 0.8125f * age * age + (float)Math.Cos(age * 3.2f + phase) * 0.4f;
+
+                    float szMul = p < 0.53f
+                        ? (1f - (p / 0.53f) * 0.13f)
+                        : (0.87f * (1f - (p - 0.53f) / 0.47f));
+                    float worldDiam = (0.085f + Hash01(seed, 6) * 0.045f) * szMul;
+                    float a = (p < 0.18f ? (p / 0.18f) : (p > 0.70f ? (1f - (p - 0.70f) / 0.30f) : 1f)) * fadeEnd;
+
+                    if (worldDiam <= 0.015f || a <= 0.02f)
+                    {
+                        fireOut[i] = default;
+                        continue;
+                    }
+
+                    float cr;
+                    float cg;
+                    float cb;
+                    if (p < 0.19f)
+                    {
+                        float u = p / 0.19f;
+                        cr = 1.00f;
+                        cg = 0.97f + (0.71f - 0.97f) * u;
+                        cb = 0.29f * u;
+                    }
+                    else if (p < 0.58f)
+                    {
+                        float u = (p - 0.19f) / 0.39f;
+                        cr = 1.00f;
+                        cg = 0.71f + (0.35f - 0.71f) * u;
+                        cb = 0.29f * (1f - u);
+                    }
+                    else
+                    {
+                        float u = (p - 0.58f) / 0.42f;
+                        cr = 1.00f + (0.91f - 1.00f) * u;
+                        cg = 0.35f + (0.08f - 0.35f) * u;
+                        cb = 0.00f;
+                    }
+
+                    // witch_spark.png 中心热核占比 0.34、外围羽化至 1.0，故 quad 宽取 2.2x 还原细碎核+柔和余辉
+                    float speedMag = (float)Math.Sqrt(vx * vx + vy * vy);
+                    float stretch = 1.55f + (speedMag * 0.14f > 1.10f ? 1.10f : speedMag * 0.14f);
+                    float quadW = worldDiam * 2.2f * ppw;
+                    float quadH = quadW * stretch;
+                    if (quadW < 3.0f) quadW = 3.0f;
+                    if (quadH < 4.8f) quadH = 4.8f;
+
+                    // Unity RectTransform +Z 为逆时针，速度 (vx, vy) 相对 +Y 顺时针偏角需取负号
+                    float rotDeg = -(float)(Math.Atan2(vx, vy) * (180.0 / Math.PI));
+
+                    fireOut[i] = new WitchParticlePose(
+                        true,
+                        (px - ViewCenterX) * ppw,
+                        (py - ViewCenterY) * ppw,
+                        quadW,
+                        quadH,
+                        rotDeg,
+                        cr,
+                        cg,
+                        cb,
+                        Clamp01(a * 0.95f),
+                        0);
+                }
+            }
+
+            // 2. Crimson Atmospheric Glow (Grow + Grow2, SortOrder 292 — Canvas Alpha 混合下克制透明度防压暗彩绘玻璃)
+            if (glowOut != null)
+            {
+                int glowCount = glowOut.Length < WitchGlowPoolSize ? glowOut.Length : WitchGlowPoolSize;
+                float charDx = t < 0.0833f
+                    ? 8.0f
+                    : (t <= 3.1667f ? EvalCubic(t, CharXSegs) : -8.0f);
+                float charAlpha = (t >= 0.0833f && t <= 3.1667f)
+                    ? Clamp01(EvalCubic(t, CharAlphaSegs))
+                    : 0f;
+                float rootX = -1.043f + charDx;
+                float rootY = -2.051f;
+
+                for (int i = 0; i < glowOut.Length; i++)
+                {
+                    if (i >= glowCount || fadeEnd <= 0.005f)
+                    {
+                        glowOut[i] = default;
+                        continue;
+                    }
+
+                    if (i < 2)
+                    {
+                        // Grow: 2 组交错短促呼吸深红辉光，严格随希罗躯干淡入淡出，防退场尾段横向瞬移
+                        const float growLife = 0.45f;
+                        float offset = i * 0.225f;
+                        if (pt < offset || charAlpha <= 0.002f)
+                        {
+                            glowOut[i] = default;
+                            continue;
+                        }
+                        float age = (pt - offset) % growLife;
+                        float p = age / growLife;
+                        float a = p < 0.15f ? (p / 0.15f) : (p > 0.80f ? (1f - (p - 0.80f) / 0.20f) : 1f);
+                        float effA = Clamp01(a * 0.25f * charAlpha * fadeEnd);
+                        float worldSz = 8.0f + 13.0f * p;
+                        if (effA <= 0.005f)
+                        {
+                            glowOut[i] = default;
+                            continue;
+                        }
+
+                        glowOut[i] = new WitchParticlePose(
+                            true,
+                            (rootX + 0.04f * 0.7f - ViewCenterX) * ppw,
+                            (rootY - 1.24f * 0.7f + age * 0.45f - ViewCenterY) * ppw,
+                            worldSz * ppw,
+                            worldSz * ppw,
+                            0f,
+                            0.78f,
+                            0.06f,
+                            0.10f,
+                            effA,
+                            0);
+                    }
+                    else
+                    {
+                        // Grow2: 6 团全屏慢漂暗红柔和光斑
+                        int gIdx = i - 2;
+                        float startSec = gIdx * 0.08f;
+                        float age = pt - startSec;
+                        if (age < 0f || age > 2.6f)
+                        {
+                            glowOut[i] = default;
+                            continue;
+                        }
+                        float p = age / 2.6f;
+                        float a = p < 0.15f ? (p / 0.15f) : (p > 0.82f ? (1f - (p - 0.82f) / 0.18f) : 1f);
+                        float effA = Clamp01(a * 0.16f * fadeEnd);
+                        if (effA <= 0.005f)
+                        {
+                            glowOut[i] = default;
+                            continue;
+                        }
+
+                        int seed = 310 + gIdx;
+                        float gx = 0.11f + (Hash01(seed, 1) - 0.5f) * 20.0f;
+                        float gy = -2.40f + (Hash01(seed, 2) - 0.5f) * 12.0f + (Hash01(seed, 3) - 0.5f) * 0.35f * age;
+                        float worldSz = 7.0f + Hash01(seed, 4) * 8.0f;
+
+                        glowOut[i] = new WitchParticlePose(
+                            true,
+                            (gx - ViewCenterX) * ppw,
+                            (gy - ViewCenterY) * ppw,
+                            worldSz * ppw,
+                            worldSz * ppw,
+                            45f,
+                            0.74f,
+                            0.05f,
+                            0.09f,
+                            effA,
+                            0);
+                    }
+                }
+            }
+
+            // 3. Foregound Crimson-to-Black Flapping Butterflies (Butterfly_001, SortOrder 305)
+            if (butterflyOut != null)
+            {
+                int bfCount = butterflyOut.Length < WitchButterflyPoolSize ? butterflyOut.Length : WitchButterflyPoolSize;
+                for (int i = 0; i < butterflyOut.Length; i++)
+                {
+                    if (i >= bfCount || fadeEnd <= 0.005f)
+                    {
+                        butterflyOut[i] = default;
+                        continue;
+                    }
+
+                    float age = pt - WitchButterflySpawnTimes[i];
+                    if (age < 0f || age > 2.0f)
+                    {
+                        butterflyOut[i] = default;
+                        continue;
+                    }
+
+                    int seed = WitchButterflySeeds[i];
+                    float p = age / 2.0f;
+                    float along = (Hash01(seed, 1) - 0.5f) * 20.0f;
+                    float x0 = -3.85f + along * (-0.948f) + (Hash01(seed, 2) - 0.5f) * 1.2f;
+                    float y0 = -5.37f + along * (-0.318f) + (Hash01(seed, 3) - 0.5f) * 1.0f;
+                    float phase = Hash01(seed, 4) * 6.283185f;
+                    float wx = x0 + 1.59f * age + (float)Math.Sin(age * 2.4f + phase) * 1.15f;
+                    float wy = y0 - 4.74f * age + 0.5f * 9.81f * age * age + (float)Math.Cos(age * 2.1f + phase) * 0.55f;
+
+                    float sz = (2.0f + Hash01(seed, 5) * 3.0f) * p;
+                    float a = (p > 0.88f ? (1f - (p - 0.88f) / 0.12f) : 1f) * fadeEnd;
+                    if (sz <= 0.08f || a <= 0.02f)
+                    {
+                        butterflyOut[i] = default;
+                        continue;
+                    }
+
+                    // ColorOverLifetime: (1,0,0)@0 -> (0.37,0,0)@0.24 -> (0,0,0)@1.0
+                    float cr = p < 0.24f
+                        ? (1.00f + (0.37f - 1.00f) * (p / 0.24f))
+                        : (0.37f * (1f - (p - 0.24f) / 0.76f));
+
+                    // 4-frame wing flap (cycles=20 over 2.0s; FrameOverTime lingers open 0..0.20 then snaps across 0.20..0.89)
+                    float cyc = (p * 20.0f + Hash01(seed, 6)) % 1.0f;
+                    float fNorm = cyc < 0.20f ? 0f : Clamp01((cyc - 0.20f) / 0.69f);
+                    int fIdx = (int)(fNorm * 4.0f);
+                    if (fIdx < 0) fIdx = 0;
+                    else if (fIdx > 3) fIdx = 3;
+
+                    float tiltDeg = (Hash01(seed, 7) - 0.5f) * 24.0f + 10.0f;
+
+                    butterflyOut[i] = new WitchParticlePose(
+                        true,
+                        (wx - ViewCenterX) * ppw,
+                        (wy - ViewCenterY) * ppw,
+                        sz * ppw,
+                        sz * ppw,
+                        tiltDeg,
+                        Clamp01(cr),
+                        0f,
+                        0f,
+                        Clamp01(a),
+                        fIdx);
+                }
+            }
+        }
+
+        private static void ClearWitchBuffer(WitchParticlePose[] buffer)
+        {
+            if (buffer == null)
+                return;
+            for (int i = 0; i < buffer.Length; i++)
+            {
+                buffer[i] = default;
+            }
+        }
+
+        private static float Hash01(int seed, int salt)
+        {
+            unchecked
+            {
+                uint h = (uint)(seed * 374761393 + salt * 668265263);
+                h = (h ^ (h >> 13)) * 1274126177u;
+                h ^= (h >> 16);
+                return (h & 0xFFFFFFu) / 16777216.0f;
+            }
         }
 
         private static LayerPose MakePose(

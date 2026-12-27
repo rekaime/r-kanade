@@ -187,10 +187,13 @@ namespace ManosabaRefuteCutInMod
 
         /// <summary>
         /// 按场景无关姿态键（&lt;char&gt;_primary / &lt;char&gt;_intense）解析前景立绘键名：
-        /// - Primary（普通闪避）：ema_primary / hiro_primary / hanna_primary / sherry_primary
-        /// - Intense（战斗击杀 / 闪避反击）：ema_intense / hiro_intense / hanna_intense / sherry_intense
+        /// - Primary（普通闪避）：ema_primary / hiro_primary（或 hiro_witch_primary）/ hanna_primary / sherry_primary
+        /// - Intense（战斗击杀 / 闪避反击）：ema_intense / hiro_intense（或 hiro_witch_intense）/ hanna_intense / sherry_intense
         /// </summary>
-        public static string ResolvePortraitKey(CutInCharacter character, CutInPoseVariant variant)
+        public static string ResolvePortraitKey(
+            CutInCharacter character,
+            CutInPoseVariant variant,
+            bool useWitchForm = false)
         {
             bool intense = variant == CutInPoseVariant.Intense;
             switch (character)
@@ -198,6 +201,8 @@ namespace ManosabaRefuteCutInMod
                 case CutInCharacter.Ema:
                     return intense ? "ema_intense" : "ema_primary";
                 case CutInCharacter.Hiro:
+                    if (useWitchForm)
+                        return intense ? "hiro_witch_intense" : "hiro_witch_primary";
                     return intense ? "hiro_intense" : "hiro_primary";
                 case CutInCharacter.Hanna:
                     return intense ? "hanna_intense" : "hanna_primary";
@@ -209,9 +214,12 @@ namespace ManosabaRefuteCutInMod
         }
 
         /// <summary>
-        /// 解析角色前景紧光晕蒙版键名（艾玛/希罗双态共用单张；汉娜/雪莉按双姿态独立贴合轮廓）。
+        /// 解析角色前景紧光晕蒙版键名（艾玛/希罗常态/希罗魔女化双态各共用单张；汉娜/雪莉按双姿态独立贴合轮廓）。
         /// </summary>
-        public static string ResolveLumKey(CutInCharacter character, CutInPoseVariant variant)
+        public static string ResolveLumKey(
+            CutInCharacter character,
+            CutInPoseVariant variant,
+            bool useWitchForm = false)
         {
             bool intense = variant == CutInPoseVariant.Intense;
             switch (character)
@@ -219,7 +227,7 @@ namespace ManosabaRefuteCutInMod
                 case CutInCharacter.Ema:
                     return "ema_lum";
                 case CutInCharacter.Hiro:
-                    return "hiro_lum";
+                    return useWitchForm ? "hiro_witch_lum" : "hiro_lum";
                 case CutInCharacter.Hanna:
                     return intense ? "hanna_intense_lum" : "hanna_primary_lum";
                 case CutInCharacter.Sherry:
@@ -230,9 +238,12 @@ namespace ManosabaRefuteCutInMod
         }
 
         /// <summary>
-        /// 解析角色前景锐利投影蒙版键名（艾玛/希罗双态共用单张；汉娜/雪莉按双姿态独立贴合轮廓）。
+        /// 解析角色前景锐利投影蒙版键名（艾玛/希罗常态/希罗魔女化双态各共用单张；汉娜/雪莉按双姿态独立贴合轮廓）。
         /// </summary>
-        public static string ResolveShadowKey(CutInCharacter character, CutInPoseVariant variant)
+        public static string ResolveShadowKey(
+            CutInCharacter character,
+            CutInPoseVariant variant,
+            bool useWitchForm = false)
         {
             bool intense = variant == CutInPoseVariant.Intense;
             switch (character)
@@ -240,7 +251,7 @@ namespace ManosabaRefuteCutInMod
                 case CutInCharacter.Ema:
                     return "ema_shadow";
                 case CutInCharacter.Hiro:
-                    return "hiro_shadow";
+                    return useWitchForm ? "hiro_witch_shadow" : "hiro_shadow";
                 case CutInCharacter.Hanna:
                     return intense ? "hanna_intense_shadow" : "hanna_primary_shadow";
                 case CutInCharacter.Sherry:

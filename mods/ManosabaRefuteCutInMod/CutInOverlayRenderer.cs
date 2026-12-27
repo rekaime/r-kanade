@@ -73,6 +73,22 @@ namespace ManosabaRefuteCutInMod
         }
 
         private static readonly string[] SharedAssetKeys = { "white", "kirakira" };
+        private static readonly string[] WitchButterflyKeys =
+        {
+            "witch_butterfly_0",
+            "witch_butterfly_1",
+            "witch_butterfly_2",
+            "witch_butterfly_3"
+        };
+        private static readonly string[] WitchParticleAssetKeys =
+        {
+            "witch_butterfly_0",
+            "witch_butterfly_1",
+            "witch_butterfly_2",
+            "witch_butterfly_3",
+            "witch_spark",
+            "witch_glow"
+        };
 
         private static readonly CharacterVisualProfile EmaProfile = new CharacterVisualProfile(
             "ema_",
@@ -122,12 +138,14 @@ namespace ManosabaRefuteCutInMod
         private static Type s_rawImageType;
         private static PropertyInfo s_rawTextureProp;
         private static PropertyInfo s_rawColorProp;
+        private static MethodInfo s_rawColorSetter;
         private static PropertyInfo s_rawRaycastProp;
         private static Type s_canvasGroupType;
         private static PropertyInfo s_cgAlphaProp;
         private static PropertyInfo s_cgInteractableProp;
         private static PropertyInfo s_cgBlocksRaycastsProp;
         private static Type s_graphicRaycasterType;
+        private static readonly object[] s_singleArgBuffer = new object[1];
 
         private sealed class LayerNode
         {
@@ -135,6 +153,8 @@ namespace ManosabaRefuteCutInMod
             public RectTransform Rect;
             public object RawImage;
             public Texture AssignedTex;
+            public Color AssignedColor;
+            public bool HasAssignedColor;
             public bool Active;
         }
 
@@ -142,6 +162,9 @@ namespace ManosabaRefuteCutInMod
         private readonly Dictionary<string, NTexture> _textures = new Dictionary<string, NTexture>(StringComparer.Ordinal);
         private readonly HashSet<string> _failedKeys = new HashSet<string>(StringComparer.Ordinal);
         private readonly LayerNode[] _sparkles = new LayerNode[CutInTimelineEvaluator.SparklePoolSize];
+        private readonly LayerNode[] _witchFires = new LayerNode[CutInTimelineEvaluator.WitchFirePoolSize];
+        private readonly LayerNode[] _witchGlows = new LayerNode[CutInTimelineEvaluator.WitchGlowPoolSize];
+        private readonly LayerNode[] _witchButterflies = new LayerNode[CutInTimelineEvaluator.WitchButterflyPoolSize];
 
         private WidgetHandle _canvasHandle;
         private RectTransform _canvasRect;
@@ -151,6 +174,15 @@ namespace ManosabaRefuteCutInMod
         private float _lastOpacity = -1f;
         private float _masterOpacity = 1f;
 
+        private GameObject _witchFireRootGo;
+        private RectTransform _witchFireRootRect;
+        private GameObject _witchGlowRootGo;
+        private RectTransform _witchGlowRootRect;
+        private GameObject _witchButterflyRootGo;
+        private RectTransform _witchButterflyRootRect;
+        private bool _witchLayersCreated;
+        private bool _witchContainersActive;
+
         private bool _reflectionWarned;
         private bool _viewportErrorLogged;
         private int _consecutiveViewportFailures;
@@ -158,6 +190,7 @@ namespace ManosabaRefuteCutInMod
         private bool _opacityErrorLogged;
         private bool _hideErrorLogged;
         private bool _createLayerWarned;
+        private bool _witchLayerWarned;
 
         private LayerNode _bgLayer;
         private LayerNode _charLumLayer;
@@ -181,7 +214,12 @@ namespace ManosabaRefuteCutInMod
             get => CheckCanvasAliveSafe(_canvasHandle, _canvasRect, _rootGroupGo);
         }
 
-        public bool PrepareForCharacter(string modDir, CutInCharacter character, CutInPoseVariant variant, float masterOpacity)
+        public bool PrepareForCharacter(
+            string modDir,
+            CutInCharacter character,
+            CutInPoseVariant variant,
+            float masterOpacity,
+            bool useWitchForm = false)
         {
             if (character == CutInCharacter.None)
                 return false;
@@ -193,7 +231,8 @@ namespace ManosabaRefuteCutInMod
             if (s_rawImageType == null || s_rawTextureProp == null || s_rawColorProp == null)
                 return false;
 
-            if (!EnsureCharacterTexturesLoaded(modDir, character, variant))
+            bool effectiveWitch = character == CutInCharacter.Hiro && useWitchForm;
+            if (!EnsureCharacterTexturesLoaded(modDir, character, variant, effectiveWitch))
                 return false;
 
             if (!IsCanvasAlive)
@@ -202,6 +241,9 @@ namespace ManosabaRefuteCutInMod
                 if (!CreateCanvasAndLayers(masterOpacity))
                     return false;
             }
+
+            if (effectiveWitch && !EnsureWitchLayersCreated())
+                return false;
 
             ApplyMasterOpacity(masterOpacity);
             return IsCanvasAlive;
@@ -274,7 +316,11 @@ namespace ManosabaRefuteCutInMod
             CutInCharacter character,
             CutInPoseVariant variant,
             in CutInFrameState state,
-            SparklePose[] sparkles)
+            SparklePose[] sparkles,
+            bool useWitchForm = false,
+            WitchParticlePose[] witchFires = null,
+            WitchParticlePose[] witchGlows = null,
+            WitchParticlePose[] witchButterflies = null)
         {
             if (!IsCanvasAlive)
                 return;
@@ -283,11 +329,14 @@ namespace ManosabaRefuteCutInMod
             if (profile == null)
                 return;
 
+            bool useWitchPortrait = character == CutInCharacter.Hiro && useWitchForm;
+            bool useWitchParticles = useWitchPortrait && _witchLayersCreated;
+
             // 1. Background vignette (-200)
             ApplyFullscreenLayer(_bgLayer, GetNativeTexture(profile.BgKey), Color.white, state.BgAlpha);
 
             // 2. Character luminescence (-100)
-            string lumKey = CutInDecisionEngine.ResolveLumKey(character, variant);
+            string lumKey = CutInDecisionEngine.ResolveLumKey(character, variant, useWitchPortrait);
             ApplyPositionedLayer(_charLumLayer, GetNativeTexture(lumKey), profile.LumTint, state.CharLum);
 
             // 3. Stained glass luminescence & 3-stage banner & shimmer (150 / 200 / 210)
@@ -301,15 +350,28 @@ namespace ManosabaRefuteCutInMod
 
             ApplyPositionedLayer(_glassKiraLayer, GetNativeTexture(profile.GlassKiraKey), Color.white, state.GlassKira);
 
+            // 3.5 Witch-exclusive embers (250) / crimson glow (292) / foreground butterflies (305)
+            if (useWitchParticles)
+            {
+                SetWitchContainersActive(true);
+                RenderWitchSingleTexPool(_witchFires, witchFires, GetNativeTexture("witch_spark"));
+                RenderWitchSingleTexPool(_witchGlows, witchGlows, GetNativeTexture("witch_glow"));
+                RenderWitchButterflyPool(witchButterflies);
+            }
+            else if (_witchContainersActive)
+            {
+                SetWitchContainersActive(false);
+            }
+
             // 4. Character shadow (290)
-            string shadowKey = CutInDecisionEngine.ResolveShadowKey(character, variant);
+            string shadowKey = CutInDecisionEngine.ResolveShadowKey(character, variant, useWitchPortrait);
             ApplyPositionedLayer(_charShadowLayer, GetNativeTexture(shadowKey), ShadowTint, state.CharShadow);
 
             // 5. Double white flash (295 — between shadow and character foreground)
             ApplyFullscreenLayer(_whiteFlashLayer, GetNativeTexture("white"), Color.white, state.WhiteFlashAlpha);
 
             // 6. Character foreground portrait (300)
-            string portraitKey = CutInDecisionEngine.ResolvePortraitKey(character, variant);
+            string portraitKey = CutInDecisionEngine.ResolvePortraitKey(character, variant, useWitchPortrait);
             ApplyPositionedLayer(_charPortraitLayer, GetNativeTexture(portraitKey), Color.white, state.CharPortrait);
 
             // 7. Flying glass fragments (400 / 401)
@@ -377,6 +439,7 @@ namespace ManosabaRefuteCutInMod
             _opacityErrorLogged = false;
             _hideErrorLogged = false;
             _createLayerWarned = false;
+            _witchLayerWarned = false;
             if (s_rawImageType == null || s_rawTextureProp == null || s_rawColorProp == null)
             {
                 s_reflectionAttempted = false;
@@ -390,7 +453,11 @@ namespace ManosabaRefuteCutInMod
             _failedKeys.Clear();
         }
 
-        private bool EnsureCharacterTexturesLoaded(string modDir, CutInCharacter character, CutInPoseVariant variant)
+        private bool EnsureCharacterTexturesLoaded(
+            string modDir,
+            CutInCharacter character,
+            CutInPoseVariant variant,
+            bool useWitchForm)
         {
             CharacterVisualProfile profile = GetVisualProfile(character);
             if (profile == null)
@@ -411,21 +478,21 @@ namespace ManosabaRefuteCutInMod
                 }
             }
 
-            string portraitKey = CutInDecisionEngine.ResolvePortraitKey(character, variant);
+            string portraitKey = CutInDecisionEngine.ResolvePortraitKey(character, variant, useWitchForm);
             if (string.IsNullOrEmpty(portraitKey) || !EnsureTextureKeyLoaded(root, portraitKey, ref newlyLoaded))
             {
                 RollbackNewlyLoadedTextures(newlyLoaded);
                 return false;
             }
 
-            string lumKey = CutInDecisionEngine.ResolveLumKey(character, variant);
+            string lumKey = CutInDecisionEngine.ResolveLumKey(character, variant, useWitchForm);
             if (string.IsNullOrEmpty(lumKey) || !EnsureTextureKeyLoaded(root, lumKey, ref newlyLoaded))
             {
                 RollbackNewlyLoadedTextures(newlyLoaded);
                 return false;
             }
 
-            string shadowKey = CutInDecisionEngine.ResolveShadowKey(character, variant);
+            string shadowKey = CutInDecisionEngine.ResolveShadowKey(character, variant, useWitchForm);
             if (string.IsNullOrEmpty(shadowKey) || !EnsureTextureKeyLoaded(root, shadowKey, ref newlyLoaded))
             {
                 RollbackNewlyLoadedTextures(newlyLoaded);
@@ -439,6 +506,18 @@ namespace ManosabaRefuteCutInMod
                 {
                     RollbackNewlyLoadedTextures(newlyLoaded);
                     return false;
+                }
+            }
+
+            if (useWitchForm)
+            {
+                for (int i = 0; i < WitchParticleAssetKeys.Length; i++)
+                {
+                    if (!EnsureTextureKeyLoaded(root, WitchParticleAssetKeys[i], ref newlyLoaded))
+                    {
+                        RollbackNewlyLoadedTextures(newlyLoaded);
+                        return false;
+                    }
                 }
             }
 
@@ -569,11 +648,16 @@ namespace ManosabaRefuteCutInMod
                 _glassLumLayer = CreateLayerNode(rootGroupRect, "GlassLum", stretchFullscreen: false);
                 _glassBannerLayer = CreateLayerNode(rootGroupRect, "GlassBanner", stretchFullscreen: false);
                 _glassKiraLayer = CreateLayerNode(rootGroupRect, "GlassKira", stretchFullscreen: false);
+                bool witchFireReady = CreateContainerSafe(rootGroupRect, "WitchFireRoot", out _witchFireRootGo, out _witchFireRootRect);
                 _charShadowLayer = CreateLayerNode(rootGroupRect, "CharShadow", stretchFullscreen: false);
+                bool witchGlowReady = CreateContainerSafe(rootGroupRect, "WitchGlowRoot", out _witchGlowRootGo, out _witchGlowRootRect);
                 _whiteFlashLayer = CreateLayerNode(rootGroupRect, "WhiteFlash", stretchFullscreen: true);
                 _charPortraitLayer = CreateLayerNode(rootGroupRect, "CharPortrait", stretchFullscreen: false);
+                bool witchButterflyReady = CreateContainerSafe(rootGroupRect, "WitchButterflyRoot", out _witchButterflyRootGo, out _witchButterflyRootRect);
                 _frag001Layer = CreateLayerNode(rootGroupRect, "Frag001", stretchFullscreen: false);
                 _frag002Layer = CreateLayerNode(rootGroupRect, "Frag002", stretchFullscreen: false);
+                _witchLayersCreated = false;
+                _witchContainersActive = false;
 
                 for (int i = 0; i < _sparkles.Length; i++)
                 {
@@ -585,9 +669,12 @@ namespace ManosabaRefuteCutInMod
                     && _glassLumLayer != null
                     && _glassBannerLayer != null
                     && _glassKiraLayer != null
+                    && witchFireReady
                     && _charShadowLayer != null
+                    && witchGlowReady
                     && _whiteFlashLayer != null
                     && _charPortraitLayer != null
+                    && witchButterflyReady
                     && _frag001Layer != null
                     && _frag002Layer != null;
 
@@ -609,6 +696,144 @@ namespace ManosabaRefuteCutInMod
                 _log?.Warn("创建论破动画浮层失败：" + ex.Message);
                 DestroyCanvasOnly();
                 return false;
+            }
+        }
+
+        private bool EnsureWitchLayersCreated()
+        {
+            if (_witchLayersCreated)
+                return AreWitchContainersAliveSafe(_witchFireRootGo, _witchFireRootRect, _witchGlowRootGo, _witchGlowRootRect, _witchButterflyRootGo, _witchButterflyRootRect);
+
+            if (!AreWitchContainersAliveSafe(_witchFireRootGo, _witchFireRootRect, _witchGlowRootGo, _witchGlowRootRect, _witchButterflyRootGo, _witchButterflyRootRect))
+                return false;
+
+            try
+            {
+                bool allCreated = true;
+                for (int i = 0; i < _witchFires.Length; i++)
+                {
+                    if (_witchFires[i] == null)
+                        _witchFires[i] = CreateLayerNode(_witchFireRootRect, "WitchFire_" + i, stretchFullscreen: false);
+                    if (_witchFires[i] == null)
+                        allCreated = false;
+                }
+                for (int i = 0; i < _witchGlows.Length; i++)
+                {
+                    if (_witchGlows[i] == null)
+                        _witchGlows[i] = CreateLayerNode(_witchGlowRootRect, "WitchGlow_" + i, stretchFullscreen: false);
+                    if (_witchGlows[i] == null)
+                        allCreated = false;
+                }
+                for (int i = 0; i < _witchButterflies.Length; i++)
+                {
+                    if (_witchButterflies[i] == null)
+                        _witchButterflies[i] = CreateLayerNode(_witchButterflyRootRect, "WitchButterfly_" + i, stretchFullscreen: false);
+                    if (_witchButterflies[i] == null)
+                        allCreated = false;
+                }
+
+                if (!allCreated)
+                {
+                    if (!_witchLayerWarned)
+                    {
+                        _witchLayerWarned = true;
+                        _log?.Warn("魔女化希罗专属粒子图层未完整建立，本次跳过魔女化粒子层（下次触发将重试）。");
+                    }
+                    return false;
+                }
+
+                _witchLayersCreated = true;
+                return true;
+            }
+            catch (Exception ex)
+            {
+                if (!_witchLayerWarned)
+                {
+                    _witchLayerWarned = true;
+                    _log?.Warn("按需创建魔女化希罗专属粒子图层失败：" + ex.Message);
+                }
+                return false;
+            }
+        }
+
+        private void SetWitchContainersActive(bool active)
+        {
+            if (_witchContainersActive == active)
+                return;
+
+            SetGameObjectActiveSafe(_witchFireRootGo, active);
+            SetGameObjectActiveSafe(_witchGlowRootGo, active);
+            SetGameObjectActiveSafe(_witchButterflyRootGo, active);
+            _witchContainersActive = active;
+        }
+
+        private void RenderWitchSingleTexPool(LayerNode[] nodes, WitchParticlePose[] poses, Texture tex)
+        {
+            int count = poses != null ? Math.Min(nodes.Length, poses.Length) : 0;
+            bool texMissing = ReferenceEquals(tex, null);
+            for (int i = 0; i < nodes.Length; i++)
+            {
+                LayerNode node = nodes[i];
+                if (node == null)
+                    continue;
+
+                if (i >= count || !poses[i].Visible || texMissing)
+                {
+                    SetLayerActive(node, false);
+                    continue;
+                }
+
+                WitchParticlePose p = poses[i];
+                ApplyLayerVisual(
+                    node,
+                    tex,
+                    new Color(p.R, p.G, p.B, 1f),
+                    p.Alpha,
+                    p.CenterX,
+                    p.CenterY,
+                    p.Width,
+                    p.Height,
+                    p.RotationDeg);
+            }
+        }
+
+        private void RenderWitchButterflyPool(WitchParticlePose[] poses)
+        {
+            Texture t0 = GetNativeTexture(WitchButterflyKeys[0]);
+            Texture t1 = GetNativeTexture(WitchButterflyKeys[1]);
+            Texture t2 = GetNativeTexture(WitchButterflyKeys[2]);
+            Texture t3 = GetNativeTexture(WitchButterflyKeys[3]);
+            int count = poses != null ? Math.Min(_witchButterflies.Length, poses.Length) : 0;
+            for (int i = 0; i < _witchButterflies.Length; i++)
+            {
+                LayerNode node = _witchButterflies[i];
+                if (node == null)
+                    continue;
+
+                if (i >= count || !poses[i].Visible)
+                {
+                    SetLayerActive(node, false);
+                    continue;
+                }
+
+                WitchParticlePose p = poses[i];
+                Texture frameTex = p.FrameIndex == 1 ? t1 : (p.FrameIndex == 2 ? t2 : (p.FrameIndex == 3 ? t3 : t0));
+                if (ReferenceEquals(frameTex, null))
+                {
+                    SetLayerActive(node, false);
+                    continue;
+                }
+
+                ApplyLayerVisual(
+                    node,
+                    frameTex,
+                    new Color(p.R, p.G, p.B, 1f),
+                    p.Alpha,
+                    p.CenterX,
+                    p.CenterY,
+                    p.Width,
+                    p.Height,
+                    p.RotationDeg);
             }
         }
 
@@ -645,7 +870,8 @@ namespace ManosabaRefuteCutInMod
                 node.AssignedTex = tex;
             }
 
-            SetRawImageColorSafe(node.RawImage, new Color(tint.r, tint.g, tint.b, effectiveAlpha));
+            Color targetColor = new Color(tint.r, tint.g, tint.b, effectiveAlpha);
+            ApplyLayerColorIfChanged(node, targetColor);
             SetLayerActive(node, true);
         }
 
@@ -681,9 +907,26 @@ namespace ManosabaRefuteCutInMod
             }
 
             float effectiveAlpha = ReferenceEquals(_canvasGroupComp, null) ? alpha * _masterOpacity : alpha;
-            SetRawImageColorSafe(node.RawImage, new Color(tint.r, tint.g, tint.b, effectiveAlpha));
+            Color targetColor = new Color(tint.r, tint.g, tint.b, effectiveAlpha);
+            ApplyLayerColorIfChanged(node, targetColor);
             ApplyRectPoseSafe(node.Rect, cx, cy, w, h, rotDeg);
             SetLayerActive(node, true);
+        }
+
+        private static void ApplyLayerColorIfChanged(LayerNode node, Color targetColor)
+        {
+            if (node.HasAssignedColor
+                && Math.Abs(node.AssignedColor.r - targetColor.r) <= 0.002f
+                && Math.Abs(node.AssignedColor.g - targetColor.g) <= 0.002f
+                && Math.Abs(node.AssignedColor.b - targetColor.b) <= 0.002f
+                && Math.Abs(node.AssignedColor.a - targetColor.a) <= 0.002f)
+            {
+                return;
+            }
+
+            SetRawImageColorSafe(node.RawImage, targetColor);
+            node.AssignedColor = targetColor;
+            node.HasAssignedColor = true;
         }
 
         private static void SetLayerActive(LayerNode node, bool active)
@@ -712,6 +955,29 @@ namespace ManosabaRefuteCutInMod
                 ClearSingleLayer(_sparkles[i]);
                 _sparkles[i] = null;
             }
+            for (int i = 0; i < _witchFires.Length; i++)
+            {
+                ClearSingleLayer(_witchFires[i]);
+                _witchFires[i] = null;
+            }
+            for (int i = 0; i < _witchGlows.Length; i++)
+            {
+                ClearSingleLayer(_witchGlows[i]);
+                _witchGlows[i] = null;
+            }
+            for (int i = 0; i < _witchButterflies.Length; i++)
+            {
+                ClearSingleLayer(_witchButterflies[i]);
+                _witchButterflies[i] = null;
+            }
+            _witchFireRootGo = null;
+            _witchFireRootRect = null;
+            _witchGlowRootGo = null;
+            _witchGlowRootRect = null;
+            _witchButterflyRootGo = null;
+            _witchButterflyRootRect = null;
+            _witchLayersCreated = false;
+            _witchContainersActive = false;
             _bgLayer = null;
             _charLumLayer = null;
             _glassLumLayer = null;
@@ -776,6 +1042,7 @@ namespace ManosabaRefuteCutInMod
             {
                 s_rawTextureProp = RuntimeAssemblyService.FindProperty(s_rawImageType, "texture");
                 s_rawColorProp = RuntimeAssemblyService.FindProperty(s_rawImageType, "color");
+                s_rawColorSetter = s_rawColorProp != null ? s_rawColorProp.GetSetMethod(false) : null;
                 s_rawRaycastProp = RuntimeAssemblyService.FindProperty(s_rawImageType, "raycastTarget");
             }
 
@@ -911,6 +1178,57 @@ namespace ManosabaRefuteCutInMod
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
+        private static bool AreWitchContainersAliveSafe(
+            GameObject fireGo,
+            RectTransform fireRect,
+            GameObject glowGo,
+            RectTransform glowRect,
+            GameObject butterflyGo,
+            RectTransform butterflyRect)
+        {
+            return fireGo != null
+                && fireRect != null
+                && glowGo != null
+                && glowRect != null
+                && butterflyGo != null
+                && butterflyRect != null;
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static bool CreateContainerSafe(
+            RectTransform parent,
+            string name,
+            out GameObject go,
+            out RectTransform rt)
+        {
+            go = null;
+            rt = null;
+            if (parent == null)
+                return false;
+
+            GameObject obj = new GameObject(name, typeof(RectTransform));
+            RectTransform rect = obj.GetComponent<RectTransform>();
+            if (rect == null)
+            {
+                UnityEngine.Object.Destroy(obj);
+                return false;
+            }
+
+            rect.SetParent(parent, false);
+            rect.anchorMin = Vector2.zero;
+            rect.anchorMax = Vector2.one;
+            rect.offsetMin = Vector2.zero;
+            rect.offsetMax = Vector2.zero;
+            rect.localScale = Vector3.one;
+            rect.localEulerAngles = Vector3.zero;
+            obj.SetActive(false);
+
+            go = obj;
+            rt = rect;
+            return true;
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
         private static bool CreateLayerObjectSafe(
             RectTransform parent,
             string name,
@@ -992,9 +1310,32 @@ namespace ManosabaRefuteCutInMod
         private static void SetRawImageColorSafe(object rawImage, Color color)
         {
             UnityEngine.Object rawObj = rawImage as UnityEngine.Object;
-            if (rawObj == null || s_rawColorProp == null)
+            if (rawObj == null)
                 return;
-            s_rawColorProp.SetValue(rawImage, color, null);
+
+            if (s_rawColorSetter != null)
+            {
+                InvokeSingleArg(s_rawColorSetter, rawImage, color);
+                return;
+            }
+
+            if (s_rawColorProp != null)
+            {
+                s_rawColorProp.SetValue(rawImage, color, null);
+            }
+        }
+
+        private static void InvokeSingleArg(MethodInfo setter, object target, object value)
+        {
+            s_singleArgBuffer[0] = value;
+            try
+            {
+                setter.Invoke(target, s_singleArgBuffer);
+            }
+            finally
+            {
+                s_singleArgBuffer[0] = null;
+            }
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
