@@ -12,6 +12,9 @@ refs/
 .worktree/
 .worktrees/
 
+# 发版档案中未压缩的大体积原始素材（视频/高分原图仅在 release.json 记外链，不入库）
+docs/releases/**/media/raw/
+
 # 运行时状态与用户本地配置/快照（绝不入库）
 state.json
 session.json

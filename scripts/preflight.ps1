@@ -1,7 +1,7 @@
 ﻿<#
 .SYNOPSIS
     模组发版/投稿前一键轻体检脚本：
-    版本一致性 -> 与上一版本（git HEAD）配置/权限/SDK 兼容速览 -> Release 构建与包审查 -> apcsm check/verify -> 关键纯逻辑回归 -> 可选封面图检查与游戏日志抽查 -> 输出含玩家文案快照与 SHA-256 的交付清单。
+    版本一致性 -> 与上一版本（git HEAD）配置/权限/SDK 兼容速览 -> Release 构建与包审查 -> apcsm check/verify -> 关键纯逻辑回归 -> 发版档案（docs/releases/<ModId>）与封面图核检 -> 可选游戏日志抽查 -> 输出含玩家文案快照与 SHA-256 的交付清单。
 .EXAMPLE
     .\scripts\preflight.ps1 -ModId PveSelectEnhanceMod
     .\scripts\preflight.ps1 -ModId PveSelectEnhanceMod -CoverPath path\to\cover.png -CheckLogs
@@ -370,8 +370,97 @@ if (Test-Path -LiteralPath $logicScript) {
     if ($LASTEXITCODE -ne 0) { throw "关键纯逻辑回归失败" }
 }
 
-# 6. 封面图核检（可选）
-Write-Host "[6/7] 封面图规格检查..." -ForegroundColor Cyan
+# 6. 发版档案（docs/releases/<ModId>）与封面图核检
+Write-Host "[6/7] 发版档案与封面图规格检查..." -ForegroundColor Cyan
+$releaseDir = Join-Path $repoRoot ("docs\releases\{0}" -f $ModId)
+$releaseJsonPath = Join-Path $releaseDir "release.json"
+$releaseDescPath = Join-Path $releaseDir "description.txt"
+$releaseObj = $null
+$releaseExists = Test-Path -LiteralPath $releaseDir
+$releaseDescLines = 0
+$releaseChangelogItems = @()
+$releaseMediaSummary = New-Object System.Collections.Generic.List[string]
+
+if (Test-Path -LiteralPath $releaseJsonPath) {
+    try {
+        $releaseObj = Get-Content -LiteralPath $releaseJsonPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($null -ne $releaseObj.PSObject.Properties["modId"] -and -not [string]::IsNullOrWhiteSpace([string]$releaseObj.modId) -and ([string]$releaseObj.modId -ne $ModId)) {
+            $warnings.Add("docs/releases/$ModId/release.json 的 modId($($releaseObj.modId)) 与当前模组($ModId)不一致。")
+        }
+        if ([string]::IsNullOrWhiteSpace($CoverPath) -and $null -ne $releaseObj.PSObject.Properties["cover"] -and -not [string]::IsNullOrWhiteSpace([string]$releaseObj.cover)) {
+            $relCover = ([string]$releaseObj.cover).Trim()
+            $candCover = Join-Path $releaseDir ($relCover -replace "/", "\")
+            if (Test-Path -LiteralPath $candCover) {
+                $CoverPath = $candCover
+                Write-Host ("  [INFO] 从 docs/releases/{0}/release.json 自动加载封面图：{1}" -f $ModId, $relCover) -ForegroundColor Cyan
+            } else {
+                $warnings.Add("docs/releases/$ModId/release.json 指定的封面文件不存在：$relCover")
+            }
+        }
+        if ($null -ne $releaseObj.PSObject.Properties["changelog"] -and $null -ne $releaseObj.changelog) {
+            $verProp = $releaseObj.changelog.PSObject.Properties[$asmVer]
+            if ($null -ne $verProp -and $null -ne $verProp.Value) {
+                if ($verProp.Value -is [string]) {
+                    if (-not [string]::IsNullOrWhiteSpace($verProp.Value)) { $releaseChangelogItems = @($verProp.Value) }
+                } else {
+                    $releaseChangelogItems = @($verProp.Value | ForEach-Object { [string]$_ } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+                }
+            }
+            if ($releaseChangelogItems.Count -eq 0) {
+                $warnings.Add("docs/releases/$ModId/release.json 的 changelog 尚未记录当前版本 v$asmVer 的更新说明。")
+            }
+        } else {
+            $warnings.Add("docs/releases/$ModId/release.json 缺少 changelog 字段（建议记录 v$asmVer 更新说明）。")
+        }
+        if ($null -ne $releaseObj.PSObject.Properties["media"] -and $null -ne $releaseObj.media) {
+            foreach ($mItem in @($releaseObj.media)) {
+                if ($null -eq $mItem) { continue }
+                $mTitle = if ($null -ne $mItem.PSObject.Properties["title"]) { [string]$mItem.title } else { "(未命名素材)" }
+                $mFile = if ($null -ne $mItem.PSObject.Properties["file"]) { ([string]$mItem.file).Trim() } else { "" }
+                $mUrl = if ($null -ne $mItem.PSObject.Properties["url"]) { ([string]$mItem.url).Trim() } else { "" }
+                if (-not [string]::IsNullOrWhiteSpace($mFile)) {
+                    $mFull = Join-Path $releaseDir ($mFile -replace "/", "\")
+                    if (-not (Test-Path -LiteralPath $mFull)) {
+                        $warnings.Add("docs/releases/$ModId/release.json 的 media 本地文件不存在：$mFile")
+                    }
+                }
+                if ([string]::IsNullOrWhiteSpace($mFile) -and [string]::IsNullOrWhiteSpace($mUrl)) {
+                    $warnings.Add("docs/releases/$ModId/release.json 的 media 条目 '$mTitle' 同时缺少 file 与 url。")
+                } else {
+                    $parts = New-Object System.Collections.Generic.List[string]
+                    if (-not [string]::IsNullOrWhiteSpace($mFile)) { $parts.Add("file=$mFile") }
+                    if (-not [string]::IsNullOrWhiteSpace($mUrl)) { $parts.Add("url=$mUrl") }
+                    $releaseMediaSummary.Add(("{0} ({1})" -f $mTitle, ($parts -join ", ")))
+                }
+            }
+        }
+    } catch {
+        $warnings.Add("解析 docs/releases/$ModId/release.json 失败：$($_.Exception.Message)")
+    }
+}
+
+if (Test-Path -LiteralPath $releaseDescPath) {
+    $descText = Get-Content -LiteralPath $releaseDescPath -Raw -Encoding UTF8
+    if ([string]::IsNullOrWhiteSpace($descText)) {
+        $warnings.Add("docs/releases/$ModId/description.txt 内容为空。")
+    } else {
+        $releaseDescLines = @($descText -split "`r?`n").Count
+        $mdHits = New-Object System.Collections.Generic.List[string]
+        if ([regex]::IsMatch($descText, '(?m)^\s*#{1,6}\s+\S')) { $mdHits.Add("标题(#)") }
+        if ([regex]::IsMatch($descText, '\*\*[^*\r\n]+\*\*')) { $mdHits.Add("加粗(**)") }
+        if ([regex]::IsMatch($descText, '```|`[^`\r\n]+`')) { $mdHits.Add("反引号(`)") }
+        if ([regex]::IsMatch($descText, '!?\[[^\]\r\n]+\]\([^\)\r\n]+\)')) { $mdHits.Add("Markdown链接/图片") }
+        if ([regex]::IsMatch($descText, '(?m)^\s*(?:---+|\*\*\*+|===+|>\s)')) { $mdHits.Add("分割线/引用") }
+        if ($mdHits.Count -gt 0) {
+            $warnings.Add("docs/releases/$ModId/description.txt 疑似包含 Markdown 语法（$($mdHits -join '、')）；AstralParty.Toys 市场按纯文本渲染，建议改为纯文本排版。")
+        } else {
+            Write-Host ("  [OK] 纯文本市场说明检查通过：docs/releases/{0}/description.txt（{1} 行，无 Markdown 语法）" -f $ModId, $releaseDescLines) -ForegroundColor Green
+        }
+    }
+} elseif ($null -ne $releaseObj) {
+    $warnings.Add("已创建 docs/releases/$ModId/release.json，但缺少纯文本市场说明 description.txt。")
+}
+
 if (-not [string]::IsNullOrWhiteSpace($CoverPath)) {
     if (-not (Test-Path -LiteralPath $CoverPath)) {
         throw "找不到指定的封面图：$CoverPath"
@@ -389,7 +478,7 @@ if (-not [string]::IsNullOrWhiteSpace($CoverPath)) {
         $img.Dispose()
     }
 } else {
-    Write-Host "  [SKIP] 未传入 -CoverPath，跳过封面图检查。" -ForegroundColor DarkGray
+    Write-Host "  [SKIP] 未传入 -CoverPath 且未在 docs/releases/$ModId/release.json 配置封面，跳过封面图检查。" -ForegroundColor DarkGray
 }
 
 # 7. 游戏日志抽查（可选）
@@ -454,6 +543,32 @@ Write-Host ("  权限掩码  ：{0} | SDK：{1}" -f $sidecar.permissions, $sidec
 Write-Host ("  分发包路径：{0}" -f $zipPath)
 Write-Host ("  分发包体积：{0} KB ({1} bytes)" -f [Math]::Round($zipInfo.Length / 1KB, 1), $zipInfo.Length)
 Write-Host ("  SHA-256   ：{0}" -f $sha256)
+
+if ($releaseExists) {
+    $catText = if ($null -ne $releaseObj -and $null -ne $releaseObj.PSObject.Properties["category"] -and -not [string]::IsNullOrWhiteSpace([string]$releaseObj.category)) { [string]$releaseObj.category } else { "(未填)" }
+    $tagList = if ($null -ne $releaseObj -and $null -ne $releaseObj.PSObject.Properties["tags"] -and $null -ne $releaseObj.tags) { (@($releaseObj.tags | ForEach-Object { [string]$_ }) -join ", ") } else { "(未填)" }
+    Write-Host ("  发版档案  ：docs/releases/{0}/（分类：{1} | 标签：{2}）" -f $ModId, $catText, $tagList)
+    if ($null -ne $releaseObj -and $null -ne $releaseObj.PSObject.Properties["summaryOverride"] -and -not [string]::IsNullOrWhiteSpace([string]$releaseObj.summaryOverride)) {
+        Write-Host ("  线上简介覆写：{0}" -f [string]$releaseObj.summaryOverride) -ForegroundColor Cyan
+    }
+    if (Test-Path -LiteralPath $releaseDescPath) {
+        Write-Host ("  市场说明  ：docs/releases/{0}/description.txt（{1} 行纯文本）" -f $ModId, $releaseDescLines)
+    }
+    if ($releaseMediaSummary.Count -gt 0) {
+        Write-Host "  媒体/外链 ：" -ForegroundColor Cyan
+        foreach ($ms in $releaseMediaSummary) {
+            Write-Host ("    - {0}" -f $ms)
+        }
+    }
+    if ($releaseChangelogItems.Count -gt 0) {
+        Write-Host ("  本版更新日志（v{0}）：" -f $asmVer) -ForegroundColor Cyan
+        foreach ($cl in $releaseChangelogItems) {
+            Write-Host ("    - {0}" -f $cl)
+        }
+    }
+} else {
+    Write-Host ("  发版档案  ：未创建（可选按 docs/RELEASE-WORKFLOW.md 建立 docs/releases/{0}/）" -f $ModId) -ForegroundColor DarkGray
+}
 
 $cfgSnapshotPath = Join-Path $modDir "config.json"
 if (Test-Path -LiteralPath $cfgSnapshotPath) {

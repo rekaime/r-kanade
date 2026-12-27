@@ -13,15 +13,61 @@
 
 ---
 
-## 二、玩家文案分级先审后落
+## 二、发版投放档案（`docs/releases/<ModId>/`）与文案分级审改
+
+### 1. 目录与文件约定（与源码目录分离，不打进分发 ZIP）
+
+- **唯一 `README.md`**：仅保留 `mods/<ModId>/README.md`（打进分发包并供 GitHub 阅读），**不要**在 `docs/releases/<ModId>/` 重复复制一份 `README.md`。
+- **市场「说明」严格使用纯文本 `description.txt`**：AstralParty.Toys 模组市场详情页直接以纯文本渲染「说明」，**不解析 Markdown**；`description.txt` 统一用空行分段、`【小标题】` 与 `· ` 列表，避免出现 `#`、`**`、`` ` ``、Markdown 表格或 `[字](链接)`。
+- **唯一真源防漂移**：模组名、版本号与默认一句话简介以 `mods/<ModId>/AssemblyInfo.cs` 为唯一真源，`release.json` 默认不重复抄写；仅当刻意要覆盖线上短简介时，才填写可选字段 `summaryOverride`。
+- **目录布局**（修改该目录不会触发 `pre-push` C# 重编译，也不会被 `build-mod.ps1` 打进 ZIP）：
+
+```text
+docs/releases/<ModId>/
+├── release.json        # 发版结构化配置（分类、标签、Forge 链接/托管、封面相对路径、媒体/外链清单、各版本 changelog）
+├── description.txt     # Forge / AstralParty.Toys 市场「说明」纯文本正文（供作者直接编辑审改）
+├── cover.jpg / .png    # 1:1 封面图留档（≤ 512×512 且 ≤ 256 KB）
+└── media/              # 可选：压缩预览图留档；大视频/原图放 media/raw/（已 gitignore）并在 release.json 仅登记外链 URL
+```
+
+`release.json` 精简结构示例（样板见 [docs/releases/ManosabaRefuteCutInMod/release.json](releases/ManosabaRefuteCutInMod/release.json)）：
+
+```json
+{
+  "modId": "SampleMod",
+  "category": "功能增强",
+  "tags": ["PVE", "便捷"],
+  "summaryOverride": "",
+  "forge": {
+    "workUrl": "",
+    "hostedOnForge": true
+  },
+  "cover": "cover.jpg",
+  "media": [
+    {
+      "title": "效果演示",
+      "file": "media/preview.jpg",
+      "url": "",
+      "note": "小图本地留档；视频/大图仅记外链 URL"
+    }
+  ],
+  "changelog": {
+    "1.0.0": ["首发上线：简短说明本版核心体验"]
+  }
+}
+```
+
+### 2. 玩家文案分级先审后落
 
 面向玩家说人话、简短自然，避免堆砌底层 RPC、类名或内部实现术语：
 
 | 发布类型 | 必须先交作者审改的内容 | 落盘时机 |
 | --- | --- | --- |
-| **纯 Bugfix 小版**（无新功能、无配置变动） | 2~4 行 Forge 版本更新说明 | 确认后再打包 / 投稿 |
-| **功能更新版**（新增功能或改动配置） | Forge 版本更新说明 + 变动配置项展示名清单（`ConfigDoc.Of` → `config.json`）+ 将 `README.md` 草稿写入文件 | 确认后再 `apcsm sync` / 打包 / 投稿 |
-| **新 Mod 首发** | 模组名与一句话简介（落盘 `AssemblyInfo.cs`、`ModEntry.Description` 与 Forge 简介）+ 全部配置展示名清单 + Forge 首发说明 + 将 `README.md` 草稿写入文件 | 确认后再同步落盘与投稿 |
+| **纯 Bugfix 小版**（无新功能、无配置变动） | 在 `docs/releases/<ModId>/release.json` 写入本版 2~4 行 `changelog`（未建档的老 Mod 可直接对话给出） | 确认后再打包 / 投稿 |
+| **功能更新版**（新增功能或改动配置） | 更新 `release.json` 的 `changelog` + 变动配置项展示名清单（`ConfigDoc.Of` → `config.json`）+ 将 `description.txt`（纯文本）与 `mods/<ModId>/README.md`（如有变动）直接写入文件 | 确认后再 `apcsm sync` / 打包 / 投稿 |
+| **新 Mod 首发** | 模组名与一句话简介（落盘 `AssemblyInfo.cs`、`ModEntry.Description` 与 Forge 简介）+ 全部配置展示名清单 + 创建 `docs/releases/<ModId>/`（`release.json`、`description.txt`、封面与外链清单）+ 将 `mods/<ModId>/README.md` 写入文件 | 确认后再同步落盘与投稿 |
+
+> 老 Mod 支持渐进迁移：尚未建立 `docs/releases/<ModId>/` 的模组不会阻断 `preflight.ps1`，在下一次发版时顺手补建即可。
 
 ---
 
@@ -37,6 +83,7 @@
    - `SetDefault` 与 `config.json` 键集合一致（无漏键、无冗余旧键）；
    - 权限掩码相对上一版若有变动，确认已在更新说明或审核备注中透明披露；
    - ZIP 包审查通过（含标准 `/` 路径分隔符与 Unix `0644` 权限，无反斜杠、无 `.pdb`、无本机路径残留、无禁入文件、图片 `≤ 512×512` 且 `≤ 256 KB`）；
+   - 若已建 `docs/releases/<ModId>/`：`preflight.ps1` 会自动加载 `release.json` 中的封面做 1:1 核检、检查 `description.txt` 有无误混入 Markdown 语法、核对 `changelog` 是否包含当前版本号以及本地媒体文件是否存在；
    - `apcsm check` 0 警告、`apcsm verify` 兼容、对应 `scripts/tests/<ModId>.ps1` 纯逻辑回归全绿。
 
 ---
@@ -48,7 +95,7 @@
    - 已上架作品控制台入口为 `https://forge.hiynet.com/console/works`（「编辑资料」用于更换 1:1 封面与更新详细说明/README，「发布新版本」走 `/submit?modId=<ModId>`）；仍在审核中的投稿则可在投稿详情页用「编辑投稿资料」原位替换，已通过上架的版本必须升版本号走「发布新版本」；
    - 在作者控制台发布新版本或同步 README 时，**默认保留线上已有的「一句话简介」与标签，严禁静默覆盖**；若已在「编辑资料」更新好封面与 README，发布新版本表单中**不要勾选「同时更新模组基础展示资料」**；
    - 若发现线上「一句话简介」与本地 `AssemblyInfo.cs` 不一致，先向作者确认以哪版为准，并在确认后双向对齐。
-3. **核对投稿字段**：上传标准 `dist/<ModId>-<ver>.zip`（与可选 1:1 封面图），核对自动解析的 `ModId`、版本号、`SdkVersion`、权限展示、Forge 托管开关及更新日志，提交后记录投稿追踪链接与 GUID。
+3. **核对投稿字段**：上传标准 `dist/<ModId>-<ver>.zip` 与 `docs/releases/<ModId>/` 归档的 1:1 封面图，市场「详细说明」优先粘贴纯文本 `docs/releases/<ModId>/description.txt`（避免把含 Markdown 符号的 `README.md` 直接粘入纯文本框），核对自动解析的 `ModId`、版本号、`SdkVersion`、权限展示、分类/标签、Forge 托管开关、外链媒体及 `changelog`，提交后可回填 `workUrl` 到 `release.json` 便于下次更新。
 
 ---
 

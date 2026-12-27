@@ -8,7 +8,9 @@
 astral-party-toys/
 ├── AGENTS.md                    # 开发、非侵入设计原则、Test 关键链路约束与打包规范
 ├── docs/
-│   └── CR-CHECKLIST.md          # 按需读取：动工前 4 行设计契约、6 维对抗式 CR 清单与引擎坑索引
+│   ├── CR-CHECKLIST.md          # 按需读取：动工前 4 行设计契约、6 维对抗式 CR 清单与引擎坑索引
+│   ├── RELEASE-WORKFLOW.md      # 按需读取：发版体检、玩家文案分级审改、发版档案与 Forge 网页投稿流程
+│   └── releases/<ModId>/        # 发版投放档案（release.json、纯文本 description.txt、封面与外链素材清单，不打进分发包）
 ├── Directory.Build.props        # 共享编译配置（自动发现 CesiumLoader.SDK 与游戏程序集）
 ├── AstralPartyMods.sln          # 多模组解决方案
 ├── local.props.example          # 可选：自定义本机路径模板（复制为 local.props 使用）
