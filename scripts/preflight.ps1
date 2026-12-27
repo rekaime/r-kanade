@@ -398,19 +398,51 @@ if (Test-Path -LiteralPath $releaseJsonPath) {
             }
         }
         if ($null -ne $releaseObj.PSObject.Properties["changelog"] -and $null -ne $releaseObj.changelog) {
-            $verProp = $releaseObj.changelog.PSObject.Properties[$asmVer]
-            if ($null -ne $verProp -and $null -ne $verProp.Value) {
-                if ($verProp.Value -is [string]) {
-                    if (-not [string]::IsNullOrWhiteSpace($verProp.Value)) { $releaseChangelogItems = @($verProp.Value) }
+            if ($releaseObj.changelog -is [System.Collections.IList] -or $releaseObj.changelog -is [array]) {
+                $clEntries = @($releaseObj.changelog | Where-Object { $null -ne $_ })
+                if ($clEntries.Count -eq 0) {
+                    $warnings.Add("docs/releases/$ModId/release.json 的 changelog 列表为空，请在列表最前面插入 v$asmVer 更新说明。")
                 } else {
-                    $releaseChangelogItems = @($verProp.Value | ForEach-Object { [string]$_ } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+                    $headVer = if ($null -ne $clEntries[0].PSObject.Properties["version"]) { ([string]$clEntries[0].version).Trim() } else { "" }
+                    $matchedEntry = $null
+                    if ($headVer -eq $asmVer) {
+                        $matchedEntry = $clEntries[0]
+                    } else {
+                        $matchedEntry = $clEntries | Where-Object { $null -ne $_.PSObject.Properties["version"] -and ([string]$_.version).Trim() -eq $asmVer } | Select-Object -First 1
+                        if ($null -ne $matchedEntry) {
+                            $warnings.Add("docs/releases/$ModId/release.json 的 changelog 首项版本(v$headVer) != 当前源码版本(v$asmVer)；新版本更新说明应插入列表最前面（若线上已有更高版本记录，请核对分支版本是否对齐）。")
+                        } else {
+                            $warnings.Add("docs/releases/$ModId/release.json 的 changelog 尚未在列表最前面插入当前版本 v$asmVer 的更新说明（当前首项为 v$headVer）。")
+                        }
+                    }
+                    if ($null -ne $matchedEntry -and $null -ne $matchedEntry.PSObject.Properties["notes"] -and $null -ne $matchedEntry.notes) {
+                        if ($matchedEntry.notes -is [string]) {
+                            if (-not [string]::IsNullOrWhiteSpace($matchedEntry.notes)) { $releaseChangelogItems = @($matchedEntry.notes) }
+                        } else {
+                            $releaseChangelogItems = @($matchedEntry.notes | ForEach-Object { [string]$_ } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+                        }
+                    }
+                    if ($null -ne $matchedEntry -and $releaseChangelogItems.Count -eq 0) {
+                        $warnings.Add("docs/releases/$ModId/release.json 中 v$asmVer 的 changelog notes 为空。")
+                    }
+                }
+            } else {
+                # 兼容旧版版本号键值对象，并提醒迁移为头插有序列表
+                $warnings.Add("docs/releases/$ModId/release.json 的 changelog 仍为旧版对象结构，建议改为按版本从新到旧头插的数组列表 [{ version, notes }]。")
+                $verProp = $releaseObj.changelog.PSObject.Properties[$asmVer]
+                if ($null -ne $verProp -and $null -ne $verProp.Value) {
+                    if ($verProp.Value -is [string]) {
+                        if (-not [string]::IsNullOrWhiteSpace($verProp.Value)) { $releaseChangelogItems = @($verProp.Value) }
+                    } else {
+                        $releaseChangelogItems = @($verProp.Value | ForEach-Object { [string]$_ } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+                    }
+                }
+                if ($releaseChangelogItems.Count -eq 0) {
+                    $warnings.Add("docs/releases/$ModId/release.json 的 changelog 尚未记录当前版本 v$asmVer 的更新说明。")
                 }
             }
-            if ($releaseChangelogItems.Count -eq 0) {
-                $warnings.Add("docs/releases/$ModId/release.json 的 changelog 尚未记录当前版本 v$asmVer 的更新说明。")
-            }
         } else {
-            $warnings.Add("docs/releases/$ModId/release.json 缺少 changelog 字段（建议记录 v$asmVer 更新说明）。")
+            $warnings.Add("docs/releases/$ModId/release.json 缺少 changelog 字段（建议以数组列表头插记录 v$asmVer 更新说明）。")
         }
         if ($null -ne $releaseObj.PSObject.Properties["media"] -and $null -ne $releaseObj.media) {
             foreach ($mItem in @($releaseObj.media)) {
@@ -545,9 +577,15 @@ Write-Host ("  分发包体积：{0} KB ({1} bytes)" -f [Math]::Round($zipInfo.L
 Write-Host ("  SHA-256   ：{0}" -f $sha256)
 
 if ($releaseExists) {
-    $catText = if ($null -ne $releaseObj -and $null -ne $releaseObj.PSObject.Properties["category"] -and -not [string]::IsNullOrWhiteSpace([string]$releaseObj.category)) { [string]$releaseObj.category } else { "(未填)" }
     $tagList = if ($null -ne $releaseObj -and $null -ne $releaseObj.PSObject.Properties["tags"] -and $null -ne $releaseObj.tags) { (@($releaseObj.tags | ForEach-Object { [string]$_ }) -join ", ") } else { "(未填)" }
-    Write-Host ("  发版档案  ：docs/releases/{0}/（分类：{1} | 标签：{2}）" -f $ModId, $catText, $tagList)
+    $pubState = ""
+    if ($null -ne $releaseObj -and $null -ne $releaseObj.PSObject.Properties["forge"] -and $null -ne $releaseObj.forge -and $null -ne $releaseObj.forge.PSObject.Properties["published"]) {
+        $pubState = if ($releaseObj.forge.published) { " | 状态：已上架" } else { " | 状态：未上架/已下架" }
+    }
+    Write-Host ("  发版档案  ：docs/releases/{0}/（标签：{1}{2}）" -f $ModId, $tagList, $pubState)
+    if ($null -ne $releaseObj -and $null -ne $releaseObj.PSObject.Properties["forge"] -and $null -ne $releaseObj.forge -and $null -ne $releaseObj.forge.PSObject.Properties["workUrl"] -and -not [string]::IsNullOrWhiteSpace([string]$releaseObj.forge.workUrl)) {
+        Write-Host ("  工坊链接  ：{0}" -f [string]$releaseObj.forge.workUrl)
+    }
     if ($null -ne $releaseObj -and $null -ne $releaseObj.PSObject.Properties["summaryOverride"] -and -not [string]::IsNullOrWhiteSpace([string]$releaseObj.summaryOverride)) {
         Write-Host ("  线上简介覆写：{0}" -f [string]$releaseObj.summaryOverride) -ForegroundColor Cyan
     }

@@ -1,0 +1,43 @@
+{
+  "modId": "FemmeSouleMoveMod",
+  "tags": [
+    "界面装饰",
+    "视觉浮层",
+    "桌宠",
+    "鼠标穿透",
+    "二次创作"
+  ],
+  "summaryOverride": "",
+  "forge": {
+    "workUrl": "https://forge.hiynet.com/mods/FemmeSouleMoveMod",
+    "repositoryUrl": "https://github.com/rekaime/r-kanade/tree/main/mods/FemmeSouleMoveMod",
+    "hostedOnForge": true,
+    "published": true
+  },
+  "cover": "cover.png",
+  "media": [],
+  "changelog": [
+    {
+      "version": "1.1.1",
+      "notes": [
+        "补齐 ModPermission.Input 权限声明与简介同步，计时改用 UTC 墙钟时间避免时间跳变影响"
+      ]
+    },
+    {
+      "version": "1.1.0",
+      "notes": [
+        "新增「躲避鼠标」：鼠标靠近时会顺路加速并加快一拱一拱的频率慌忙溜走"
+      ]
+    },
+    {
+      "version": "1.0.0",
+      "notes": [
+        "首次发布：在游戏视口边缘渲染梵熏儿循环巡游浮层，对局中保持显示",
+        "还原原动图一拱一拱的挤压拉伸、轻晃点头与脉冲移动节奏，支持顺/逆时针自动水平镜像转向",
+        "四角圆角转向自动按底边宽度补压，保证贴图底部与视口拐角全程零空缺",
+        "独立穿透浮层，移除 GraphicRaycaster 且禁用射线检测，完全不拦截鼠标点击与拖拽",
+        "支持 F8 工具箱实时热重载 8 项外观与移动参数"
+      ]
+    }
+  ]
+}

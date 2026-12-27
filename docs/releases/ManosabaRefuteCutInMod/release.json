@@ -1,26 +1,31 @@
 {
   "modId": "ManosabaRefuteCutInMod",
-  "category": "视听增强",
   "tags": [
-    "魔裁",
-    "论破",
-    "演出"
+    "演出",
+    "界面",
+    "娱乐"
   ],
   "summaryOverride": "",
   "forge": {
-    "workUrl": "",
-    "hostedOnForge": true
+    "workUrl": "https://forge.hiynet.com/mods/ManosabaRefuteCutInMod",
+    "repositoryUrl": "https://github.com/rekaime/r-kanade",
+    "hostedOnForge": true,
+    "published": true
   },
   "cover": "cover.jpg",
   "media": [],
-  "changelog": {
-    "1.1.0": [
-      "新增二阶堂希罗魔女化专属立绘与粒子特效（可在模组配置中按需开启）",
-      "优化人物边缘发光光晕表现并加固运行态边界保护"
-    ],
-    "1.0.0": [
-      "首发上线：支持樱羽艾玛、二阶堂希罗、橘雪莉、远野汉娜在战斗击杀、闪避成功与闪避反击时触发魔裁论破演出",
-      "支持角色与触发动作独立开关，以及播放速度、透明度、碎玻璃音效音量热重载调整"
-    ]
-  }
+  "changelog": [
+    {
+      "version": "1.1.0",
+      "notes": [
+        "新增希罗魔女化论破切换开关"
+      ]
+    },
+    {
+      "version": "1.0.0",
+      "notes": [
+        "魔裁联动角色，击杀、闪避时播放魔裁论破动画"
+      ]
+    }
+  ]
 }

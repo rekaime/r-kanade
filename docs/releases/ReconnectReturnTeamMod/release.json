@@ -1,0 +1,31 @@
+{
+  "modId": "ReconnectReturnTeamMod",
+  "tags": [
+    "辅助",
+    "工具",
+    "对局"
+  ],
+  "summaryOverride": "开房闪退后，游戏结算时自动连回组队房间。星顺趴，这个 big 是不是该你来修的……",
+  "forge": {
+    "workUrl": "https://forge.hiynet.com/mods/ReconnectReturnTeamMod",
+    "repositoryUrl": "https://github.com/rekaime/r-kanade",
+    "hostedOnForge": true,
+    "published": true
+  },
+  "cover": "cover.jpg",
+  "media": [],
+  "changelog": [
+    {
+      "version": "1.0.4",
+      "notes": [
+        "按审核建议在 OnConfigChanged() 热重载关闭 enabled 时顺手清空当前活动会话，确保停用开关即时彻底撤销恢复状态；其余逻辑与文案保持不变"
+      ]
+    },
+    {
+      "version": "1.0.3",
+      "notes": [
+        "首发版本：精准识别启动重连局，匹配开黑/自定义房间结算后自动无缝回到原队伍或原房间；支持被移出后凭队号重进，内置单排防误触发、被踢清理与跨账号隔离"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,35 @@
+{
+  "modId": "PveSelectEnhanceMod",
+  "tags": [
+    "PVE",
+    "UI",
+    "体验优化"
+  ],
+  "summaryOverride": "突击门、ex 技能、效果牌等可能触发怪物选框的场景，按怪物类别进行折叠",
+  "forge": {
+    "workUrl": "https://forge.hiynet.com/mods/PveSelectEnhanceMod",
+    "repositoryUrl": "https://github.com/rekaime/r-kanade",
+    "hostedOnForge": true,
+    "published": false
+  },
+  "cover": "cover.jpg",
+  "media": [],
+  "changelog": [
+    {
+      "version": "1.0.4",
+      "notes": [
+        "修复二级怪物列表横向裁剪与拖拽受限问题，完全保留游戏原生居中排版与滚动体验",
+        "返回按钮改为选框左上角边缘绝对定位并新增旋转缩放弹出动画，避免挤占列表空间",
+        "修复类别卡自定义描边（默认玫红 #BE185D）的显示异常"
+      ]
+    },
+    {
+      "version": "1.0.1",
+      "notes": [
+        "修复 FairyGUI/TMP 字体 SDF 描边过宽导致类别名与「返回」字样糊色的问题",
+        "二级列表改为纯几何居中排版，怪少时返回按钮与怪物紧挨居中、怪多时自动左固定并支持横向滚动",
+        "去除返回按钮深色大底框并收束至底部 Buff 黑条上方，同步优化多怪扇形叠影层次与名称居中防缩字"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,39 @@
+{
+  "modId": "RoomSettingMemoryMod",
+  "tags": [
+    "辅助",
+    "工具"
+  ],
+  "summaryOverride": "可爱睦头人帮你默认选好上次对局的难度，快说谢谢睦头人",
+  "forge": {
+    "workUrl": "https://forge.hiynet.com/mods/RoomSettingMemoryMod",
+    "repositoryUrl": "https://github.com/rekaime/r-kanade",
+    "hostedOnForge": true,
+    "published": true
+  },
+  "cover": "cover.jpg",
+  "media": [],
+  "changelog": [
+    {
+      "version": "1.1.0",
+      "notes": [
+        "白名单场景隔离：仅在多人自定义房间列表与匹配界面生效，彻底排除单人训练/战役等不可改配置模式，离开对应界面立即还原",
+        "历史脏数据自动清洗：升级后自动清理旧版本可能写入的单人模式记录",
+        "开关与卸载即时回滚：热重载关闭总开关、关闭单项开关或卸载模组时立即还原模组写入的值，不误伤同局手动修改项",
+        "服务端直记与解锁校验：自定义房直接从服务端权威数据记录，注入难度前校验当前账号是否已解锁该难度；同步修复 PVE 匹配记录与跨模式兜底边界问题"
+      ]
+    },
+    {
+      "version": "1.0.3",
+      "notes": [
+        "按审核建议在 ModManifest 中补齐 ModPermission.GameActions 权限位（合计 11），使权限声明与同步队伍地图/难度的行为完全一致；其余逻辑保持不变"
+      ]
+    },
+    {
+      "version": "1.0.2",
+      "notes": [
+        "首发版本：按模式自动记忆并回填自定义房间与匹配大厅配置（默认仅记难度，其余项可在配置中按需勾选并热重载）；内置观战/回放屏蔽与无效难度安全回退"
+      ]
+    }
+  ]
+}
