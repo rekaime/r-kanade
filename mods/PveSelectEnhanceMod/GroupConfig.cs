@@ -6,20 +6,20 @@ namespace PveSelectEnhanceMod
 {
     public sealed class GroupConfig
     {
+        public const bool DefaultEnableMonsterGrouping = false;
         public const int DefaultMonsterCountThreshold = 5;
         public const string DefaultCategoryNameColorHex = "";
         public const string DefaultCategoryStrokeColorHex = "#BE185D";
         public const bool DefaultBoardSelectOnlyWhenHidden = false;
 
         public bool Enabled { get; private set; } = true;
-        public bool EnableMonsterGrouping { get; private set; } = true;
+        public bool EnableBoardClickSelect { get; private set; } = true;
+        public bool BoardSelectOnlyWhenHidden { get; private set; } = DefaultBoardSelectOnlyWhenHidden;
+        public bool EnableMonsterTileOrder { get; private set; } = true;
+        public bool EnableMonsterGrouping { get; private set; } = DefaultEnableMonsterGrouping;
         public int MonsterCountThreshold { get; private set; } = DefaultMonsterCountThreshold;
         public string CategoryNameColorHex { get; private set; } = DefaultCategoryNameColorHex;
         public string CategoryNameStrokeColorHex { get; private set; } = DefaultCategoryStrokeColorHex;
-        public bool EnableBoardClickSelect { get; private set; } = true;
-        public bool BoardSelectOnlyWhenHidden { get; private set; } = DefaultBoardSelectOnlyWhenHidden;
-        public bool BoardSelectAutoShowWindow { get; private set; } = true;
-        public bool EnableMonsterTileOrder { get; private set; } = true;
 
         /// <summary>
         /// 代码内静默保底最小值为 1，避免误配 0 或负数导致语义异常。
@@ -53,12 +53,24 @@ namespace PveSelectEnhanceMod
                 "启用模组",
                 en: "Enable mod"));
 
-            cfg.SetDefault("enableMonsterGrouping", true, ConfigDoc.Of(
-                "【怪物折叠】启用怪物列表按种类折叠",
-                en: "[Monster Grouping] Group target list by monster species"));
+            cfg.SetDefault("enableBoardClickSelect", true, ConfigDoc.Of(
+                "【怪物点选】触发怪物选择时，可以直接在地图上点选怪物",
+                en: "[Monster Click] Allow clicking monsters directly on the map during selection"));
+
+            cfg.SetDefault("boardSelectOnlyWhenHidden", DefaultBoardSelectOnlyWhenHidden, ConfigDoc.Of(
+                "【怪物点选】仅在隐藏选怪列表时，启用点选",
+                en: "[Monster Click] Enable map clicking only while the target list is hidden"));
+
+            cfg.SetDefault("enableMonsterTileOrder", true, ConfigDoc.Of(
+                "【同格排序】PVE 中按挑战顺序从左到右排列同一格的怪物",
+                en: "[Tile Order] Arrange stacked PVE monsters left-to-right in challenge order"));
+
+            cfg.SetDefault("enableMonsterGrouping", DefaultEnableMonsterGrouping, ConfigDoc.Of(
+                "【怪物折叠】启用怪物列表按种类折叠（二级选框的返回在左上角）",
+                en: "[Monster Grouping] Group target list by monster species (back button at top-left)"));
 
             cfg.SetDefault("monsterCountThreshold", DefaultMonsterCountThreshold, ConfigDoc.Of(
-                "【怪物折叠】至少存在多少只怪时触发折叠（最小值 1）",
+                "【怪物折叠】全场至少存在多少只怪时触发折叠（最小值 1）",
                 en: "[Monster Grouping] Minimum monster count to trigger grouping (min 1)"));
 
             cfg.SetDefault("categoryNameStrokeColorHex", DefaultCategoryStrokeColorHex, ConfigDoc.Of(
@@ -68,22 +80,6 @@ namespace PveSelectEnhanceMod
             cfg.SetDefault("categoryNameColorHex", DefaultCategoryNameColorHex, ConfigDoc.Of(
                 "【怪物折叠】自定义名称颜色",
                 en: "[Monster Grouping] Custom category title text color (#RRGGBB, empty keeps default)"));
-
-            cfg.SetDefault("enableBoardClickSelect", true, ConfigDoc.Of(
-                "【棋盘点选】选怪时允许直接点击棋盘上的怪物",
-                en: "[Board Click] Allow clicking monsters directly on the 3D board during selection"));
-
-            cfg.SetDefault("boardSelectOnlyWhenHidden", DefaultBoardSelectOnlyWhenHidden, ConfigDoc.Of(
-                "【棋盘点选】仅在隐藏选怪列表时启用描边与点选",
-                en: "[Board Click] Enable board outline and clicking only while the target bar is hidden"));
-
-            cfg.SetDefault("boardSelectAutoShowWindow", true, ConfigDoc.Of(
-                "【棋盘点选】棋盘点选怪物后自动恢复显示选怪框并高亮该目标",
-                en: "[Board Click] Automatically restore the target selection window after clicking a monster on board"));
-
-            cfg.SetDefault("enableMonsterTileOrder", true, ConfigDoc.Of(
-                "【同格排序】PVE 中按挑战顺序从左到右排列同一格的怪物",
-                en: "[Tile Order] Arrange stacked PVE monsters left-to-right in challenge order"));
         }
 
         public void LoadFrom(ModConfig cfg)
@@ -91,14 +87,13 @@ namespace PveSelectEnhanceMod
             if (cfg == null) return;
 
             Enabled = cfg.GetBool("enabled", true);
-            EnableMonsterGrouping = cfg.GetBool("enableMonsterGrouping", true);
+            EnableBoardClickSelect = cfg.GetBool("enableBoardClickSelect", true);
+            BoardSelectOnlyWhenHidden = cfg.GetBool("boardSelectOnlyWhenHidden", DefaultBoardSelectOnlyWhenHidden);
+            EnableMonsterTileOrder = cfg.GetBool("enableMonsterTileOrder", true);
+            EnableMonsterGrouping = cfg.GetBool("enableMonsterGrouping", DefaultEnableMonsterGrouping);
             MonsterCountThreshold = cfg.GetInt("monsterCountThreshold", DefaultMonsterCountThreshold);
             CategoryNameColorHex = cfg.GetString("categoryNameColorHex", DefaultCategoryNameColorHex) ?? string.Empty;
             CategoryNameStrokeColorHex = cfg.GetString("categoryNameStrokeColorHex", DefaultCategoryStrokeColorHex) ?? string.Empty;
-            EnableBoardClickSelect = cfg.GetBool("enableBoardClickSelect", true);
-            BoardSelectOnlyWhenHidden = cfg.GetBool("boardSelectOnlyWhenHidden", DefaultBoardSelectOnlyWhenHidden);
-            BoardSelectAutoShowWindow = cfg.GetBool("boardSelectAutoShowWindow", true);
-            EnableMonsterTileOrder = cfg.GetBool("enableMonsterTileOrder", true);
 
             if (TryParseHex6(CategoryNameColorHex, out string normName, out byte nr, out byte ng, out byte nb))
             {

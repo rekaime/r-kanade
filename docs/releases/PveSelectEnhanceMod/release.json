@@ -5,16 +5,25 @@
     "UI",
     "体验优化"
   ],
-  "summaryOverride": "突击门、ex 技能、效果牌等可能触发怪物选框的场景，按怪物类别进行折叠",
+  "summaryOverride": "突击门、ex 技能、效果牌等可能触发怪物选框的场景，可以直接点选地图怪物（园林偶现怪海找不到怪物于是做了这个 mod）",
   "forge": {
     "workUrl": "https://forge.hiynet.com/mods/PveSelectEnhanceMod",
     "repositoryUrl": "https://github.com/rekaime/r-kanade",
     "hostedOnForge": true,
-    "published": false
+    "published": true
   },
   "cover": "cover.jpg",
   "media": [],
   "changelog": [
+    {
+      "version": "1.1.0",
+      "notes": [
+        "新增「怪物点选」：触发怪物选框时可选怪物亮起轮廓描边，悬停呈原版同款橙色高亮与名称浮标，直接点击地图怪物即可同步选中到选框（自动区分拖镜头、与标记光标自动让权，隐藏选框点选后自动弹回选框确认）",
+        "新增「同格排序」：常规 PVE 模式下同一个地块上的多只怪物按真实挑战顺序（如小怪 → 精英 → Boss、同优先级按入场先后）从左到右排列",
+        "「怪物折叠」设为默认关闭（调试中，可在配置中手动开启，二级菜单返回按钮在左上角），并优化多怪滚动箭头极性与隐藏选框恢复体验",
+        "权限与基线说明：因新增地图点选与同格排位，新增 Input 与 ModifyGameState 权限，最低 SDK 要求调整为 4.4.6（无外网请求、无上行操作 RPC）"
+      ]
+    },
     {
       "version": "1.0.4",
       "notes": [

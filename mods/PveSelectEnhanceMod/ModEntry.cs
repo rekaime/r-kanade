@@ -166,17 +166,16 @@ namespace PveSelectEnhanceMod
             }
 
             Log.Info(string.Format(
-                "PVE 对局选择增强 v{0} 已就绪（enabled={1}，怪物折叠={2}[阈值={3}，描边色={4}，字色={5}]，棋盘点选={6}[仅隐藏态={7}，点选自动弹回={8}]，同格排序={9}，场景订阅={10}）。",
+                "PVE 对局选择增强 v{0} 已就绪（enabled={1}，怪物点选={2}[仅隐藏态={3}]，同格排序={4}，怪物折叠={5}[阈值={6}，描边色={7}，字色={8}]，场景订阅={9}）。",
                 Version,
                 _cfg.Enabled,
+                _cfg.EnableBoardClickSelect,
+                _cfg.BoardSelectOnlyWhenHidden,
+                _cfg.EnableMonsterTileOrder,
                 _cfg.EnableMonsterGrouping,
                 _cfg.EffectiveThreshold,
                 _cfg.HasCustomStrokeColor ? _cfg.EffectiveStrokeColorHex : "游戏默认",
                 _cfg.HasCustomNameColor ? _cfg.EffectiveNameColorHex : "游戏默认",
-                _cfg.EnableBoardClickSelect,
-                _cfg.BoardSelectOnlyWhenHidden,
-                _cfg.BoardSelectAutoShowWindow,
-                _cfg.EnableMonsterTileOrder,
                 subscribed));
         }
 
@@ -557,9 +556,9 @@ namespace PveSelectEnhanceMod
                 BoardClickAction clickAction = BoardOutlinePolicy.DecideBoardClickAction(
                     wasSelected,
                     wasHidden,
-                    _cfg.BoardSelectAutoShowWindow);
+                    autoShowWindow: true);
 
-                // 1) 隐藏选框且开启自动弹回时，点到已选目标保留选中并重新聚焦镜头（绝不悄悄反选取消）；其余场景复用原版 onClick
+                // 1) 隐藏选框时，点到已选目标保留选中并重新聚焦镜头（绝不悄悄反选取消）；其余场景复用原版 onClick
                 if (clickAction == BoardClickAction.KeepSelectedAndRestore)
                 {
                     try
@@ -580,9 +579,9 @@ namespace PveSelectEnhanceMod
                 bool isNowSelected = selectedAfter.Contains(candidate.PlayerId);
                 int selectedCountAfter = selectedAfter.Count;
 
-                // 2) 若处于隐藏态且点选后目标为已选态，先按配置恢复显示选怪框，确保后续展开二级列表/入场动画/滚动箭头在可见态完成
+                // 2) 若处于隐藏态且点选后目标为已选态，先自动恢复显示选怪框，确保后续展开二级列表/入场动画/滚动箭头在可见态完成
                 bool restoredWindow = false;
-                if (BoardOutlinePolicy.ShouldRestoreHiddenWindow(wasHidden, _cfg.BoardSelectAutoShowWindow, isNowSelected)
+                if (BoardOutlinePolicy.ShouldRestoreHiddenWindow(wasHidden, autoShowWindow: true, isNowSelected)
                     && _activeView != null && _activeView.Hide != null && _activeView.Hide.selectedIndex != 0)
                 {
                     // Controller.set_selectedIndex(0) 会同步 ApplyController(GearDisplay) 并派发 onChanged 恢复覆盖层
