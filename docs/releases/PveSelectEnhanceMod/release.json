@@ -5,7 +5,7 @@
     "UI",
     "体验优化"
   ],
-  "summaryOverride": "突击门、ex 技能、效果牌等可能触发怪物选框的场景，可以直接点选地图怪物（园林偶现怪海找不到怪物于是做了这个 mod）",
+  "summaryOverride": "",
   "forge": {
     "workUrl": "https://forge.hiynet.com/mods/PveSelectEnhanceMod",
     "repositoryUrl": "https://github.com/rekaime/r-kanade",
@@ -15,6 +15,13 @@
   "cover": "cover.jpg",
   "media": [],
   "changelog": [
+    {
+      "version": "1.1.1",
+      "notes": [
+        "修复了自由相机📷导致的无法选中怪物问题",
+        "啃了一口企鹅鹅"
+      ]
+    },
     {
       "version": "1.1.0",
       "notes": [

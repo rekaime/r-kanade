@@ -66,6 +66,23 @@ namespace PveSelectEnhanceMod
             return windowHidden && autoShowWindow && isNowSelected;
         }
 
+        public static bool ShouldConsumeDeferredClick(
+            bool hasPendingClick,
+            int pendingSessionVersion,
+            int currentSessionVersion,
+            bool sessionActiveVisible,
+            bool appFocused,
+            bool markActive,
+            bool markInputConsumed)
+        {
+            return hasPendingClick
+                && pendingSessionVersion == currentSessionVersion
+                && sessionActiveVisible
+                && appFocused
+                && !markActive
+                && !markInputConsumed;
+        }
+
         public static BoardTargetVisualState ResolveVisualState(bool isHovered, bool isSelected)
         {
             if (isHovered)
@@ -167,6 +184,21 @@ namespace PveSelectEnhanceMod
                 Height = height;
                 CameraDepth = cameraDepth;
             }
+        }
+
+        public static float ComputeRaycastDistance(float minDistance, float cameraFarClip, float maxDistanceCap = 10000f)
+        {
+            float floor = (float.IsNaN(minDistance) || float.IsInfinity(minDistance) || minDistance <= 0f)
+                ? 999f
+                : minDistance;
+            float cap = (float.IsNaN(maxDistanceCap) || float.IsInfinity(maxDistanceCap) || maxDistanceCap < floor)
+                ? floor
+                : maxDistanceCap;
+
+            if (float.IsNaN(cameraFarClip) || float.IsInfinity(cameraFarClip) || cameraFarClip <= floor)
+                return floor;
+
+            return cameraFarClip > cap ? cap : cameraFarClip;
         }
 
         public static bool IsClickNotDrag(float downX, float downY, float upX, float upY, float maxDragPixels = 8f)

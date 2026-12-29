@@ -51,35 +51,51 @@ namespace PveSelectEnhanceMod
 
             cfg.SetDefault("enabled", true, ConfigDoc.Of(
                 "启用模组",
-                en: "Enable mod"));
+                zhHant: "啟用模組",
+                en: "Enable mod",
+                ja: "MODを有効化"));
 
             cfg.SetDefault("enableBoardClickSelect", true, ConfigDoc.Of(
                 "【怪物点选】触发怪物选择时，可以直接在地图上点选怪物",
-                en: "[Monster Click] Allow clicking monsters directly on the map during selection"));
+                zhHant: "【怪物點選】觸發怪物選擇時，可以直接在地圖上點選怪物",
+                en: "[Monster Click] Allow clicking monsters directly on the map during selection",
+                ja: "【モンスター選択】モンスター選択中、マップ上のモンスターを直接クリックして選択"));
 
             cfg.SetDefault("boardSelectOnlyWhenHidden", DefaultBoardSelectOnlyWhenHidden, ConfigDoc.Of(
                 "【怪物点选】仅在隐藏选怪列表时，启用点选",
-                en: "[Monster Click] Enable map clicking only while the target list is hidden"));
+                zhHant: "【怪物點選】僅在隱藏選怪列表時，啟用點選",
+                en: "[Monster Click] Enable map clicking only while the target list is hidden",
+                ja: "【モンスター選択】選択リストを非表示にしている時のみマップ直接選択を有効化"));
 
             cfg.SetDefault("enableMonsterTileOrder", true, ConfigDoc.Of(
                 "【同格排序】PVE 中按挑战顺序从左到右排列同一格的怪物",
-                en: "[Tile Order] Arrange stacked PVE monsters left-to-right in challenge order"));
+                zhHant: "【同格排序】PVE 中按挑戰順序從左到右排列同一格的怪物",
+                en: "[Tile Order] Arrange stacked PVE monsters left-to-right in challenge order",
+                ja: "【同マス整列】PVEで同じマスのモンスターを挑戦順に左から並べる"));
 
             cfg.SetDefault("enableMonsterGrouping", DefaultEnableMonsterGrouping, ConfigDoc.Of(
                 "【怪物折叠】启用怪物列表按种类折叠（二级选框的返回在左上角）",
-                en: "[Monster Grouping] Group target list by monster species (back button at top-left)"));
+                zhHant: "【怪物摺疊】啟用怪物列表按種類摺疊（二級選框的返回在左上角）",
+                en: "[Monster Grouping] Group target list by monster species (back button at top-left)",
+                ja: "【種類まとめ】モンスター選択リストを種類別に折りたたむ（戻るボタンは左上）"));
 
             cfg.SetDefault("monsterCountThreshold", DefaultMonsterCountThreshold, ConfigDoc.Of(
                 "【怪物折叠】全场至少存在多少只怪时触发折叠（最小值 1）",
-                en: "[Monster Grouping] Minimum monster count to trigger grouping (min 1)"));
+                zhHant: "【怪物摺疊】全場至少存在多少隻怪時觸發摺疊（最小值 1）",
+                en: "[Monster Grouping] Minimum monster count to trigger grouping (min 1)",
+                ja: "【種類まとめ】折りたたみを発動する最小モンスター数（最小値 1）"));
 
             cfg.SetDefault("categoryNameStrokeColorHex", DefaultCategoryStrokeColorHex, ConfigDoc.Of(
                 "【怪物折叠】自定义名称描边颜色",
-                en: "[Monster Grouping] Custom category title outline color (#RRGGBB, empty keeps default)"));
+                zhHant: "【怪物摺疊】自訂名稱描邊顏色",
+                en: "[Monster Grouping] Custom category title outline color (#RRGGBB, empty keeps default)",
+                ja: "【種類まとめ】カテゴリ名の縁取り色（#RRGGBB、空欄でデフォルト）"));
 
             cfg.SetDefault("categoryNameColorHex", DefaultCategoryNameColorHex, ConfigDoc.Of(
                 "【怪物折叠】自定义名称颜色",
-                en: "[Monster Grouping] Custom category title text color (#RRGGBB, empty keeps default)"));
+                zhHant: "【怪物摺疊】自訂名稱顏色",
+                en: "[Monster Grouping] Custom category title text color (#RRGGBB, empty keeps default)",
+                ja: "【種類まとめ】カテゴリ名の文字色（#RRGGBB、空欄でデフォルト）"));
         }
 
         public void LoadFrom(ModConfig cfg)

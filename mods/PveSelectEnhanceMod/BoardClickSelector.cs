@@ -115,6 +115,7 @@ namespace PveSelectEnhanceMod
         private readonly Func<HashSet<long>> _readSelectedIds;
         private readonly EventCallback1 _onStageTouchBegin;
         private readonly EventCallback1 _onStageTouchEnd;
+        private readonly Action _onPostLateRenderTick;
 
         private readonly List<BoardTargetWrapper> _wrappers = new List<BoardTargetWrapper>();
         private readonly List<BoardHitTestEngine.ProjectedTargetRect> _visibleRects = new List<BoardHitTestEngine.ProjectedTargetRect>();
@@ -130,6 +131,12 @@ namespace PveSelectEnhanceMod
         private int _characterLayerMask = -1;
         private bool _stageHooked;
         private bool _isActiveVisible;
+        private bool _lastOnlyWhenHidden;
+        private bool _lastAllowInteract;
+        private bool _postLatePending;
+        private bool _hasPendingClick;
+        private int _pendingClickSessionVersion;
+        private Vector2 _pendingClickStagePos;
         private bool _trackingPointer;
         private int _trackingTouchId = -1;
         private Vector2 _pointerDownStagePos;
@@ -139,6 +146,8 @@ namespace PveSelectEnhanceMod
         private bool _raycastErrorLogged;
         private bool _raycastDisabled;
         private bool _outlineFallbackLogged;
+        private bool _postLateDisabled;
+        private bool _postLateFallbackLogged;
 
         public bool HasSession => _hostLayer != null && !_hostLayer.isDisposed && _wrappers.Count > 0;
 
@@ -152,6 +161,7 @@ namespace PveSelectEnhanceMod
             _readSelectedIds = readSelectedIds;
             _onStageTouchBegin = HandleStageTouchBegin;
             _onStageTouchEnd = HandleStageTouchEnd;
+            _onPostLateRenderTick = HandlePostLateRenderTick;
         }
 
         public void ResetBattleCache()
@@ -167,6 +177,8 @@ namespace PveSelectEnhanceMod
             _raycastDisabled = false;
             _raycastErrorLogged = false;
             _outlineFallbackLogged = false;
+            _postLateDisabled = false;
+            _postLateFallbackLogged = false;
         }
 
         public void Attach(
@@ -236,7 +248,10 @@ namespace PveSelectEnhanceMod
             _hoveredCandidateIndex = -1;
             _trackingPointer = false;
             _trackingTouchId = -1;
+            _hasPendingClick = false;
             _isActiveVisible = false;
+            _lastOnlyWhenHidden = onlyWhenHidden;
+            _lastAllowInteract = true;
             _tickDisabled = false;
 
             HookStageEventsSafe();
@@ -254,6 +269,7 @@ namespace PveSelectEnhanceMod
             UnhookStageEventsSafe();
             _trackingPointer = false;
             _trackingTouchId = -1;
+            _hasPendingClick = false;
             _hoveredCandidateIndex = -1;
             _isActiveVisible = false;
 
@@ -281,6 +297,35 @@ namespace PveSelectEnhanceMod
             _view = null;
         }
 
+        private void TripCircuitBreaker(string context, Exception ex)
+        {
+            _tickDisabled = true;
+            if (!_tickErrorLogged)
+            {
+                _tickErrorLogged = true;
+                _log?.Warn(context + "，已熔断本场点选（热重载配置可恢复）：" + ex.Message);
+            }
+            DeactivateVisualSession();
+        }
+
+        private void DeactivateVisualSession()
+        {
+            bool hadVisuals = _isActiveVisible;
+            _isActiveVisible = false;
+            _hoveredCandidateIndex = -1;
+            _trackingPointer = false;
+            _trackingTouchId = -1;
+            _hasPendingClick = false;
+            if (hadVisuals || _hostLayer != null)
+            {
+                ClearAllModOutlines();
+                if (_hostLayer != null && !_hostLayer.isDisposed)
+                {
+                    _hostLayer.visible = false;
+                }
+            }
+        }
+
         public void Tick(bool onlyWhenHidden, bool allowInteract = true)
         {
             if (_tickDisabled || _hostLayer == null || _hostLayer.isDisposed || _window == null || _window.isDisposed || _view == null)
@@ -292,40 +337,24 @@ namespace PveSelectEnhanceMod
             }
             catch (Exception ex)
             {
-                _tickDisabled = true;
-                if (!_tickErrorLogged)
-                {
-                    _tickErrorLogged = true;
-                    _log?.Warn("棋盘点选更新异常，已熔断本场点选（热重载配置可恢复）：" + ex.Message);
-                }
-                ClearAllModOutlines();
-                if (_hostLayer != null && !_hostLayer.isDisposed)
-                {
-                    _hostLayer.visible = false;
-                }
-                _isActiveVisible = false;
-                _trackingPointer = false;
-                _trackingTouchId = -1;
-                _hoveredCandidateIndex = -1;
+                TripCircuitBreaker("棋盘点选更新异常", ex);
             }
         }
 
         private void TickCore(bool onlyWhenHidden, bool allowInteract)
         {
+            _lastOnlyWhenHidden = onlyWhenHidden;
+            _lastAllowInteract = allowInteract;
+
             bool windowHidden = _view.Hide != null && _view.Hide.selectedIndex != 0;
             bool markActive = IsNativeMarkModeActiveSafe();
             bool shouldShow = allowInteract && _window.isShowing && !markActive && (!onlyWhenHidden || windowHidden);
 
             if (!shouldShow)
             {
-                if (_isActiveVisible)
+                if (_isActiveVisible || _hasPendingClick)
                 {
-                    _isActiveVisible = false;
-                    _hostLayer.visible = false;
-                    _hoveredCandidateIndex = -1;
-                    _trackingPointer = false;
-                    _trackingTouchId = -1;
-                    ClearAllModOutlines();
+                    DeactivateVisualSession();
                 }
                 return;
             }
@@ -333,13 +362,9 @@ namespace PveSelectEnhanceMod
             Camera cam = ResolveBattleCameraSafe();
             if (!IsUnityObjectAliveSafe(cam))
             {
-                if (_isActiveVisible)
+                if (_isActiveVisible || _hasPendingClick)
                 {
-                    _isActiveVisible = false;
-                    _hostLayer.visible = false;
-                    _trackingPointer = false;
-                    _trackingTouchId = -1;
-                    ClearAllModOutlines();
+                    DeactivateVisualSession();
                 }
                 return;
             }
@@ -361,7 +386,6 @@ namespace PveSelectEnhanceMod
 
             _hostLayer.visible = true;
             _isActiveVisible = true;
-            _visibleRects.Clear();
 
             // 触屏多指缩放/手势期间立即取消点击追踪，防止松手误点选怪
             if (Stage.touchScreen)
@@ -371,8 +395,96 @@ namespace PveSelectEnhanceMod
                 {
                     _trackingPointer = false;
                     _trackingTouchId = -1;
+                    _hasPendingClick = false;
                 }
             }
+
+            // 将相机投影、悬停判定与延迟点击结算统一对齐到 PlayerLoopTiming.LastPostLateUpdate（晚于 CinemachineBrain.LateUpdate 与所有 PostLateUpdate 相机 Mod，如 FreeCameraMod）
+            if (!SchedulePostLateRenderTick())
+            {
+                SyncCameraDrivenStateCore(cam, root);
+            }
+        }
+
+        private bool SchedulePostLateRenderTick()
+        {
+            if (_postLateDisabled)
+                return false;
+
+            if (_postLatePending)
+                return true;
+
+            _postLatePending = true;
+            try
+            {
+                PostLastPostLateUpdateSafe(_onPostLateRenderTick);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                _postLatePending = false;
+                _postLateDisabled = true;
+                if (!_postLateFallbackLogged)
+                {
+                    _postLateFallbackLogged = true;
+                    _log?.Warn("后置渲染相机同步调度不可用，已熔断并退回常规帧更新（热重载配置可恢复）：" + ex.Message);
+                }
+                return false;
+            }
+        }
+
+        private void HandlePostLateRenderTick()
+        {
+            _postLatePending = false;
+
+            if (_tickDisabled || !_isActiveVisible || _hostLayer == null || _hostLayer.isDisposed || _window == null || _window.isDisposed || _view == null)
+            {
+                _hasPendingClick = false;
+                return;
+            }
+
+            try
+            {
+                bool listTouchable = _view.list_Monster != null && !_view.list_Monster.isDisposed && _view.list_Monster.touchable;
+                bool windowHidden = _view.Hide != null && _view.Hide.selectedIndex != 0;
+                bool markActive = IsNativeMarkModeActiveSafe();
+                bool stillShouldShow = _lastAllowInteract
+                    && listTouchable
+                    && _window.isShowing
+                    && !markActive
+                    && (!_lastOnlyWhenHidden || windowHidden);
+
+                if (!stillShouldShow)
+                {
+                    DeactivateVisualSession();
+                    return;
+                }
+
+                Camera cam = ResolveBattleCameraSafe();
+                if (!IsUnityObjectAliveSafe(cam))
+                {
+                    DeactivateVisualSession();
+                    return;
+                }
+
+                GRoot root = GRoot.inst;
+                if (root == null || root.isDisposed)
+                {
+                    _hasPendingClick = false;
+                    return;
+                }
+
+                SyncCameraDrivenStateCore(cam, root);
+            }
+            catch (Exception ex)
+            {
+                TripCircuitBreaker("棋盘点选后置相机同步异常", ex);
+            }
+        }
+
+        private void SyncCameraDrivenStateCore(Camera cam, GRoot root)
+        {
+            _visibleRects.Clear();
 
             float stageH = GetStageHeightSafe();
             for (int i = 0; i < _wrappers.Count; i++)
@@ -399,6 +511,7 @@ namespace PveSelectEnhanceMod
             {
                 _trackingPointer = false;
                 _trackingTouchId = -1;
+                _hasPendingClick = false;
                 _hoveredCandidateIndex = -1;
             }
             else
@@ -438,6 +551,59 @@ namespace PveSelectEnhanceMod
                 if (w.HasValidRect)
                 {
                     ApplyWrapperOverlayUi(w, targetState);
+                }
+            }
+
+            if (_hasPendingClick)
+            {
+                int pendingSession = _pendingClickSessionVersion;
+                Vector2 clickStagePos = _pendingClickStagePos;
+                _hasPendingClick = false;
+
+                if (BoardOutlinePolicy.ShouldConsumeDeferredClick(
+                    hasPendingClick: true,
+                    pendingSessionVersion: pendingSession,
+                    currentSessionVersion: _sessionVersion,
+                    sessionActiveVisible: _isActiveVisible,
+                    appFocused: appFocused,
+                    markActive: IsNativeMarkModeActiveSafe(),
+                    markInputConsumed: IsMarkInputConsumedSafe()))
+                {
+                    ResolveAndDispatchClick(cam, root, stageH, clickStagePos);
+                }
+            }
+        }
+
+        private void ResolveAndDispatchClick(Camera cam, GRoot root, float stageH, Vector2 upStagePos)
+        {
+            int hitCandidateIndex = -1;
+
+            if (IsUnityObjectAliveSafe(cam) && stageH > 1f)
+            {
+                Vector3 unityScreenPos = new Vector3(upStagePos.x, stageH - upStagePos.y, 0f);
+                hitCandidateIndex = TryRaycastCandidate(cam, unityScreenPos);
+            }
+
+            if (hitCandidateIndex < 0)
+            {
+                Vector2 localPos = root.GlobalToLocal(upStagePos);
+                hitCandidateIndex = BoardHitTestEngine.PickCandidateAt(localPos.x, localPos.y, _visibleRects);
+            }
+
+            if (hitCandidateIndex < 0)
+                return;
+
+            for (int i = 0; i < _wrappers.Count; i++)
+            {
+                BoardTargetWrapper w = _wrappers[i];
+                if (w.Candidate.Index == hitCandidateIndex)
+                {
+                    if (w.Candidate.Button != null && !w.Candidate.Button.isDisposed && w.Candidate.Button.touchable
+                        && IsCandidateActiveInSceneSafe(w.Candidate.CharacterInst))
+                    {
+                        _onCandidateClicked?.Invoke(w.Candidate);
+                    }
+                    break;
                 }
             }
         }
@@ -544,47 +710,29 @@ namespace PveSelectEnhanceMod
                     return;
                 }
 
-                GRoot root = GRoot.inst;
-                if (root == null || root.isDisposed)
-                    return;
+                // FairyGUI StageEngine.LateUpdate 早于 PostLateUpdate 相机 Mod（如 FreeCameraMod）运行；
+                // 将本次合法轻点投递至同帧 LastPostLateUpdate，在最终渲染相机位姿下完成 3D 射线与 2D 投影框命中
+                _pendingClickStagePos = upStagePos;
+                _pendingClickSessionVersion = _sessionVersion;
+                _hasPendingClick = true;
 
-                Camera cam = ResolveBattleCameraSafe();
-                float stageH = GetStageHeightSafe();
-                int hitCandidateIndex = -1;
-
-                if (IsUnityObjectAliveSafe(cam) && stageH > 1f)
+                if (!SchedulePostLateRenderTick())
                 {
-                    Vector3 unityScreenPos = new Vector3(upStagePos.x, stageH - upStagePos.y, 0f);
-                    hitCandidateIndex = TryRaycastCandidate(cam, unityScreenPos);
-                }
+                    _hasPendingClick = false;
+                    GRoot root = GRoot.inst;
+                    if (root == null || root.isDisposed)
+                        return;
 
-                if (hitCandidateIndex < 0)
-                {
-                    Vector2 localPos = root.GlobalToLocal(upStagePos);
-                    hitCandidateIndex = BoardHitTestEngine.PickCandidateAt(localPos.x, localPos.y, _visibleRects);
-                }
-
-                if (hitCandidateIndex < 0)
-                    return;
-
-                for (int i = 0; i < _wrappers.Count; i++)
-                {
-                    BoardTargetWrapper w = _wrappers[i];
-                    if (w.Candidate.Index == hitCandidateIndex)
-                    {
-                        if (w.Candidate.Button != null && !w.Candidate.Button.isDisposed && w.Candidate.Button.touchable
-                            && IsCandidateActiveInSceneSafe(w.Candidate.CharacterInst))
-                        {
-                            _onCandidateClicked?.Invoke(w.Candidate);
-                        }
-                        break;
-                    }
+                    Camera cam = ResolveBattleCameraSafe();
+                    float stageH = GetStageHeightSafe();
+                    ResolveAndDispatchClick(cam, root, stageH, upStagePos);
                 }
             }
             catch (Exception ex)
             {
                 _trackingPointer = false;
                 _trackingTouchId = -1;
+                _hasPendingClick = false;
                 _log?.Warn("棋盘点选抬起命中异常：" + ex.Message);
             }
         }
@@ -1075,19 +1223,99 @@ namespace PveSelectEnhanceMod
             GObject cur = target;
             while (cur != null && !ReferenceEquals(cur, attrContainer) && !ReferenceEquals(cur, root))
             {
+                UICom_AttrInfo parentAttr = cur.parent as UICom_AttrInfo;
+                if (parentAttr != null && ReferenceEquals(cur, parentAttr.graph_ShowBuff))
+                {
+                    // 对齐 UICom_AttrInfo.OpenBuffInfo：怪物无任何可展开 Buff 时点击 graph_ShowBuff 为静默空操作，不误吞棋盘选怪
+                    if (HasOpenableAttrBuffsSafe(parentAttr))
+                        return true;
+                    cur = cur.parent;
+                    continue;
+                }
+
+                if (parentAttr != null && ReferenceEquals(cur, parentAttr.list_Buff))
+                {
+                    // list_Buff 本身无 onClick，且其 numItems 含 9 项默认 propertyBuff（零值仅隐藏）；仅当 Buff 详情区可见且确有生效 Buff 时才拦截
+                    if (parentAttr.graph_ShowBuff != null
+                        && parentAttr.graph_ShowBuff.visible
+                        && HasOpenableAttrBuffsSafe(parentAttr))
+                    {
+                        return true;
+                    }
+                    cur = cur.parent;
+                    continue;
+                }
+
                 if (!cur.onClick.isEmpty || (cur is GButton) || (cur is GList))
                     return true;
-
-                UICom_AttrInfo parentAttr = cur.parent as UICom_AttrInfo;
-                if (parentAttr != null
-                    && (ReferenceEquals(cur, parentAttr.graph_ShowBuff) || ReferenceEquals(cur, parentAttr.list_Buff)))
-                {
-                    return true;
-                }
 
                 cur = cur.parent;
             }
 
+            return false;
+        }
+
+        private static bool HasOpenableAttrBuffsSafe(UICom_AttrInfo attr)
+        {
+            if (attr == null)
+                return false;
+
+            try
+            {
+                if (!SimpleSingletonProvider<GameLogicManager>.hasInstance)
+                    return HasAnyVisibleListChild(attr.list_Buff);
+
+                BattlePlayerData data = attr.PlayerData;
+                if (data == null)
+                    return false;
+
+                // 零堆分配早退遍历，语义与 BuffContainer.GetShowBuffs(data, isRegister: false) 严格 1:1 对齐
+                if (data.buffContainer != null && data.buffContainer._buffDict != null)
+                {
+                    foreach (KeyValuePair<long, party.model.Buff> kv in data.buffContainer._buffDict)
+                    {
+                        party.model.Buff buff = kv.Value;
+                        if (buff == null) continue;
+                        var cfg = UIHelper.GetBuffConfigure(buff.BuffId);
+                        if (cfg != null && cfg.IsShow && (buff.Progress != 0 || cfg.IsShowIconProgressZero))
+                            return true;
+                    }
+                }
+
+                BattleProperty prop = data.Property;
+                if (prop != null && prop.propertyBuffDataList != null)
+                {
+                    for (int i = 0; i < prop.propertyBuffDataList.Count; i++)
+                    {
+                        var pb = prop.propertyBuffDataList[i];
+                        if (pb == null || pb.property == null || pb.property.Value <= 0)
+                            continue;
+                        var cfg = UIHelper.GetBuffConfigure(pb.buffId);
+                        if (cfg != null && cfg.IsShow)
+                            return true;
+                    }
+                }
+
+                return false;
+            }
+            catch
+            {
+                return HasAnyVisibleListChild(attr.list_Buff);
+            }
+        }
+
+        private static bool HasAnyVisibleListChild(GList list)
+        {
+            if (list == null || list.isDisposed)
+                return false;
+
+            int count = list.numChildren;
+            for (int i = 0; i < count; i++)
+            {
+                GObject child = list.GetChildAt(i);
+                if (child != null && child.visible)
+                    return true;
+            }
             return false;
         }
 
@@ -1455,6 +1683,12 @@ namespace PveSelectEnhanceMod
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void PostLastPostLateUpdateSafe(Action callback)
+        {
+            UniTask.Post(callback, PlayerLoopTiming.LastPostLateUpdate);
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
         private int ExecuteCharacterRaycastSafe(
             Camera cam,
             Vector3 unityScreenPos,
@@ -1464,11 +1698,12 @@ namespace PveSelectEnhanceMod
                 return -1;
 
             Ray ray = cam.ScreenPointToRay(unityScreenPos);
+            float rayDistance = BoardHitTestEngine.ComputeRaycastDistance(RaycastMaxDistance, cam.farClipPlane);
 
             if (s_physicsRaycastAllMethod != null)
             {
                 _raycastAllArgs[0] = ray;
-                _raycastAllArgs[1] = RaycastMaxDistance;
+                _raycastAllArgs[1] = rayDistance;
                 _raycastAllArgs[2] = layerMask;
                 Array hits = s_physicsRaycastAllMethod.Invoke(null, _raycastAllArgs) as Array;
                 if (hits == null || hits.Length == 0)
@@ -1500,7 +1735,7 @@ namespace PveSelectEnhanceMod
             {
                 _raycastSingleArgs[0] = ray;
                 _raycastSingleArgs[1] = Activator.CreateInstance(s_raycastHitType);
-                _raycastSingleArgs[2] = RaycastMaxDistance;
+                _raycastSingleArgs[2] = rayDistance;
                 _raycastSingleArgs[3] = layerMask;
                 bool didHit = (bool)s_physicsRaycastSingleMethod.Invoke(null, _raycastSingleArgs);
                 if (didHit && _raycastSingleArgs[1] != null)

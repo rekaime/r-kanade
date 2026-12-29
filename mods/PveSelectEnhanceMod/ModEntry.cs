@@ -31,7 +31,7 @@ namespace PveSelectEnhanceMod
     }
 
     /// <summary>
-    /// PVE 对局选择增强 v1.1.0（怪物选框原地折叠 + 扇形叠影类别卡 + 棋盘直点选怪与原版同款轮廓高亮 + 同格怪物按挑战序排列）：
+    /// PVE 对局选择增强 v1.1.1（怪物选框原地折叠 + 扇形叠影类别卡 + 棋盘直点选怪与原版同款轮廓高亮 + 同格怪物按挑战序排列）：
     /// 1) 怪物贴图克隆与左倾 15° 小怪均使用游戏原生 UI.TextureLoader（Addressables 加载链），返回箭头使用独立基础 GLoader 并在销毁前显式解绑并销毁底层原生纹理；
     /// 2) 仅对 CharacterType.Monster 按 HeroId 折叠，非怪物条目（如友方角色）永不误折叠，观战/回放模式自动放行；
     /// 3) 不干预二级 DisplayList 的宽高、边距、对齐与原版滚动箭头，彻底沿用游戏原生居中与拖拽滚动；返回按钮以 absolute 定位在选框左上外沿并带向左上旋转缩放弹出动画；
@@ -55,10 +55,10 @@ namespace PveSelectEnhanceMod
             typeof(BattleSelectMonsterWindow).GetMethod("onScrollItem", PrivateInstance);
 
         public override string Name => "PVE 对局选择增强";
-        public override string Version => "1.1.0";
+        public override string Version => "1.1.1";
         public override string Author => "rekaime";
         public override string Description =>
-            "突击门、EX 技能、效果牌等触发怪物选框时支持按怪物种类原地折叠与棋盘直点选怪，并可在 PVE 中按挑战顺序从左到右排列同格堆叠怪物。";
+            "突击门、ex 技能、效果牌等可能触发怪物选框的场景，可以直接点选地图怪物，同一格怪物按挑战顺序排序（园林偶现怪海找不到怪物于是做了这个 mod）";
 
         private sealed class TitleStyleSnapshot
         {

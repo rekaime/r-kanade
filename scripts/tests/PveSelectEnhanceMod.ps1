@@ -87,6 +87,13 @@ $clampArgs = [object[]]@([single]100, [single]100, [single]110, [single]110, [si
 [void]$clampMethod.Invoke($null, $clampArgs)
 Assert-True (($clampArgs[11] -eq 76) -and ($clampArgs[12] -eq 84)) "BoardHitTestEngine.ComputeClampedBox 过小目标保底可点尺寸"
 
+$rayDistMethod = $hitType.GetMethod("ComputeRaycastDistance")
+$rdDefault = $rayDistMethod.Invoke($null, [object[]]@([single]999, [single]500, [single]10000))
+$rdFreeCam = $rayDistMethod.Invoke($null, [object[]]@([single]999, [single]2500, [single]10000))
+$rdCap = $rayDistMethod.Invoke($null, [object[]]@([single]999, [single]50000, [single]10000))
+$rdNaN = $rayDistMethod.Invoke($null, [object[]]@([single]999, [single]::NaN, [single]10000))
+Assert-True (($rdDefault -eq 999) -and ($rdFreeCam -eq 2500) -and ($rdCap -eq 10000) -and ($rdNaN -eq 999)) "BoardHitTestEngine.ComputeRaycastDistance 支持拉远视角动态射程与上下限保护"
+
 # 7) BoardOutlinePolicy 原生轮廓所有权让权与异步材质加载竞态收敛
 $policyType = $asm.GetType("PveSelectEnhanceMod.BoardOutlinePolicy")
 $stateEnum = $asm.GetType("PveSelectEnhanceMod.BoardTargetVisualState")
@@ -151,7 +158,16 @@ $restoreHiddenUnselected = -not $shouldRestore.Invoke($null, @($true, $true, $fa
 $restoreVisibleSelected = -not $shouldRestore.Invoke($null, @($false, $true, $true))
 $restoreHiddenNoAuto = -not $shouldRestore.Invoke($null, @($true, $false, $true))
 
-Assert-True ($vsOk -and $syncApply -and $syncNoop -and $syncInFlightSuppress -and $syncInFlightHoverSuppress -and $syncNativeHandoff -and $syncNativeHandoffInFlight -and $syncHideClear -and $syncHideClearInFlight -and $syncHideUnowned -and $asyncStaleSession -and $asyncHidden -and $asyncNativeTookOver -and $asyncStateChanged -and $asyncFreshOk -and $bdFullOk -and $bdBarBlocked -and $bdBtnBlocked -and $clickHiddenSelectedAuto -and $clickHiddenUnselectedAuto -and $clickHiddenSelectedNoAuto -and $clickVisibleSelectedAuto -and $restoreHiddenSelected -and $restoreHiddenUnselected -and $restoreVisibleSelected -and $restoreHiddenNoAuto) "BoardOutlinePolicy 原生让权、在途去重防风暴、异步加载竞态清零、全屏遮罩边界与隐藏态点选保留弹回判定"
+$shouldConsume = $policyType.GetMethod("ShouldConsumeDeferredClick")
+$defOk = $shouldConsume.Invoke($null, @($true, [int]3, [int]3, $true, $true, $false, $false))
+$defNoPending = -not $shouldConsume.Invoke($null, @($false, [int]3, [int]3, $true, $true, $false, $false))
+$defStaleVer = -not $shouldConsume.Invoke($null, @($true, [int]2, [int]3, $true, $true, $false, $false))
+$defInactive = -not $shouldConsume.Invoke($null, @($true, [int]3, [int]3, $false, $true, $false, $false))
+$defUnfocused = -not $shouldConsume.Invoke($null, @($true, [int]3, [int]3, $true, $false, $false, $false))
+$defMarkActive = -not $shouldConsume.Invoke($null, @($true, [int]3, [int]3, $true, $true, $true, $false))
+$defMarkConsumed = -not $shouldConsume.Invoke($null, @($true, [int]3, [int]3, $true, $true, $false, $true))
+
+Assert-True ($vsOk -and $syncApply -and $syncNoop -and $syncInFlightSuppress -and $syncInFlightHoverSuppress -and $syncNativeHandoff -and $syncNativeHandoffInFlight -and $syncHideClear -and $syncHideClearInFlight -and $syncHideUnowned -and $asyncStaleSession -and $asyncHidden -and $asyncNativeTookOver -and $asyncStateChanged -and $asyncFreshOk -and $bdFullOk -and $bdBarBlocked -and $bdBtnBlocked -and $clickHiddenSelectedAuto -and $clickHiddenUnselectedAuto -and $clickHiddenSelectedNoAuto -and $clickVisibleSelectedAuto -and $restoreHiddenSelected -and $restoreHiddenUnselected -and $restoreVisibleSelected -and $restoreHiddenNoAuto -and $defOk -and $defNoPending -and $defStaleVer -and $defInactive -and $defUnfocused -and $defMarkActive -and $defMarkConsumed) "BoardOutlinePolicy 原生让权、在途去重防风暴、异步加载竞态清零、全屏遮罩边界、隐藏态点选保留弹回与延迟点击会话门控"
 
 # 8) MonsterOrderTracker：ActionWeight 主序 + SpawnSeq 次序（含 ID 回绕、跨怪种同权重交错、Hero 槽位绝对不变）
 $entryType = $asm.GetType("PveSelectEnhanceMod.MonsterOrderSnapshotEntry")
