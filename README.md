@@ -28,7 +28,7 @@ astral-party-toys/
 └── mods/
     ├── RoomSettingMemoryMod/      # 记到起房间配置（按模式记住上次开局设置）
     ├── ReconnectReturnTeamMod/    # 不要把我一个人留在这绝望的地方口牙（闪退重连打完自动回队/回房）
-    ├── PveSelectEnhanceMod/       # PVE 对局选择增强（PVE 选怪弹窗按怪物种类原地折叠等）
+    ├── PveSelectEnhanceMod/       # PVE 对局选择增强（棋盘直点选怪、选框行动序与怪物类别筛选、同格按挑战序排列）
     ├── FemmeSouleMoveMod/         # 这是何物（梵熏儿沿视口边缘圆角无缝巡游，鼠标穿透）
     └── ManosabaRefuteCutInMod/    # 異議あり！（艾玛/希罗/雪莉/汉娜战斗击杀、闪避成功与闪避反击时播放魔女审判同款论破演出）
 ```

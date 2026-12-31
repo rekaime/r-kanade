@@ -49,10 +49,10 @@ namespace PveSelectEnhanceMod
                 ja: "【同マス整列】PVEで同じマスのモンスターを挑戦順に左から並べる"));
 
             cfg.SetDefault("enableMonsterFilter", DefaultEnableMonsterFilter, ConfigDoc.Of(
-                "【种类筛选】怪物选框按行动顺序排列，并在上方展示怪物种类筛选条",
-                zhHant: "【種類篩選】怪物選框按行動順序排列，並在上方展示怪物種類篩選條",
-                en: "[Species Filter] Sort target list by action order and show a monster species filter bar above",
-                ja: "【種類フィルター】選択リストを行動順に並べ替え、上部にモンスター種類フィルターバーを表示"));
+                "【怪物类别筛选】按行动顺序排列，并展示怪物种类筛选条",
+                zhHant: "【怪物類別篩選】按行動順序排列，並展示怪物種類篩選條",
+                en: "[Monster Category Filter] Sort target list by action order and show a monster species filter bar",
+                ja: "【モンスター種類フィルター】行動順に並べ替え、モンスター種類フィルターバーを表示"));
         }
 
         public void LoadFrom(ModConfig cfg)
