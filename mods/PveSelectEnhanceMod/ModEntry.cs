@@ -31,20 +31,58 @@ namespace PveSelectEnhanceMod
     }
 
     /// <summary>
-    /// PVE 对局选择增强 v1.1.1（怪物选框原地折叠 + 扇形叠影类别卡 + 棋盘直点选怪与原版同款轮廓高亮 + 同格怪物按挑战序排列）：
-    /// 1) 怪物贴图克隆与左倾 15° 小怪均使用游戏原生 UI.TextureLoader（Addressables 加载链），返回箭头使用独立基础 GLoader 并在销毁前显式解绑并销毁底层原生纹理；
-    /// 2) 仅对 CharacterType.Monster 按 HeroId 折叠，非怪物条目（如友方角色）永不误折叠，观战/回放模式自动放行；
-    /// 3) 不干预二级 DisplayList 的宽高、边距、对齐与原版滚动箭头，彻底沿用游戏原生居中与拖拽滚动；返回按钮以 absolute 定位在选框左上外沿并带向左上旋转缩放弹出动画；
-    /// 4) 棋盘点选复用 CharacterOutlineController 与 "Character" 射线，仅在战斗选怪可交互态生效，开启原生标记光标/离场/关开关即时精确还原；
-    /// 5) 同格怪物排序纯事件驱动（零轮询），按 (ActionWeight 升序, SpawnSeq 升序) 对齐踩格挑战序，离场/关开关/卸载精确回滚；
-    /// 6) 订阅游戏 Core.Scene.SceneManager.currentType 实时感知战斗场景切换（大厅零轮询开销），并缓存窗口实例消除局内空闲每帧反射。
+    /// PVE 对局选择增强 v1.2.0（选框行动序排列 + 顶部怪物种类筛选条 + 棋盘直点选怪与原版同款轮廓高亮 + 同格怪物按挑战序排列）：
+    /// 1) 候选目标 >= 2 且包含怪物时，默认展示全部目标并按怪物真实行动顺序 (ActionWeight 升序, 入场序升序) 排列，非怪物槽位保持原位；
+    /// 2) 选框上方同排展示 [返回 | 地图所有存活怪物种类按行动序]，候选内没有的种类置灰变暗禁用，筛选态下其他可选种类变暗并支持 hover 橙色高亮与点击直接切换，点「返回」或再次点当前种类恢复全部；
+    /// 3) 棋盘直点选怪复用 CharacterOutlineController 与 "Character" 射线；筛选态下棋盘点选另一类怪或非怪物目标时自动切回全部并定位该目标；
+    /// 4) 同格怪物排序纯事件驱动（零轮询），按 (ActionWeight 升序, SpawnSeq 升序) 对齐踩格挑战序，离场/关开关/卸载精确回滚；
+    /// 5) 订阅 Core.Scene.SceneManager.currentType 实时感知战斗场景切换（大厅零轮询开销），并缓存窗口实例消除局内空闲每帧反射。
     /// </summary>
     public sealed class PveSelectEnhanceController : ModBase
     {
         private const string ModId = "PveSelectEnhanceMod";
-        private const float BackIconTargetScale = 0.64f;
-        private const float BackIconTargetRotation = -15f;
         private const float ResizeEpsilon = 0.5f;
+
+        // 筛选条紧凑排版常量
+        private const float DefaultSlotSize = 78f;
+        private const float MinSlotSize = 56f;
+        private const float DefaultSlotGap = 10f;
+        private const float CompactSlotGap = 6f;
+        private const float BarPaddingX = 12f;
+        private const float BarPaddingY = 8f;
+        private const float DividerWidth = 2f;
+        private const float DividerGap = 10f;
+        private const float BarCornerRadius = 16f;
+        private const float SlotCornerRadius = 13f;
+        private const float MinBarTopY = 74f;
+        private const float BarGapAboveList = 6f;
+
+        // 筛选条与槽位配色（Hover 橙色与棋盘点选高亮保持视觉统一）
+        private static readonly Color BarBgFillColor = new Color(0.035f, 0.055f, 0.105f, 0.80f);
+        private static readonly Color BarBgBorderColor = new Color(0.84f, 0.90f, 1.00f, 0.24f);
+        private static readonly Color DividerColor = new Color(1.00f, 1.00f, 1.00f, 0.22f);
+
+        private static readonly Color SlotDisabledFillColor = new Color(0.08f, 0.09f, 0.13f, 0.56f);
+        private static readonly Color SlotDisabledBorderColor = new Color(0.55f, 0.60f, 0.68f, 0.26f);
+
+        private static readonly Color SlotNormalFillColor = new Color(0.07f, 0.11f, 0.19f, 0.82f);
+        private static readonly Color SlotNormalBorderColor = new Color(0.84f, 0.90f, 0.98f, 0.58f);
+
+        private static readonly Color SlotDimmedFillColor = new Color(0.05f, 0.07f, 0.13f, 0.68f);
+        private static readonly Color SlotDimmedBorderColor = new Color(0.62f, 0.68f, 0.78f, 0.30f);
+
+        private static readonly Color SlotActiveFillColor = new Color(0.22f, 0.15f, 0.05f, 0.92f);
+        private static readonly Color SlotActiveBorderColor = new Color(1.00f, 0.78f, 0.22f, 1.00f);
+
+        private static readonly Color SlotHoverFillColor = new Color(0.31f, 0.16f, 0.05f, 0.94f);
+        private static readonly Color SlotHoverBorderColor = new Color(1.00f, 0.57f, 0.08f, 1.00f);
+
+        private static readonly Color SelectedBadgeFillColor = new Color(0.13f, 0.78f, 0.38f, 0.98f);
+        private static readonly Color SelectedBadgeBorderColor = new Color(1.00f, 1.00f, 1.00f, 0.95f);
+
+        private static readonly Color TipBgFillColor = new Color(0.04f, 0.06f, 0.12f, 0.92f);
+        private static readonly Color TipBgBorderColor = new Color(1.00f, 0.57f, 0.08f, 0.95f);
+        private static readonly Color DarkOutlineColor = new Color(0.05f, 0.08f, 0.16f, 0.96f);
 
         private const BindingFlags PrivateInstance = BindingFlags.NonPublic | BindingFlags.Instance;
         private static readonly FieldInfo FieldCachedSelectMonsterWindow =
@@ -53,37 +91,55 @@ namespace PveSelectEnhanceMod
             typeof(BattleMonsterWindow).GetField("selectedButtons", PrivateInstance);
         private static readonly MethodInfo MethodOnScrollItem =
             typeof(BattleSelectMonsterWindow).GetMethod("onScrollItem", PrivateInstance);
+        private static readonly MethodInfo MethodCheckGearController =
+            typeof(GObject).GetMethod("CheckGearController", PrivateInstance);
 
         public override string Name => "PVE 对局选择增强";
-        public override string Version => "1.1.1";
+        public override string Version => "1.2.0";
         public override string Author => "rekaime";
         public override string Description =>
-            "突击门、ex 技能、效果牌等可能触发怪物选框的场景，可以直接点选地图怪物，同一格怪物按挑战顺序排序（园林偶现怪海找不到怪物于是做了这个 mod）";
+            "突击门、ex 技能、效果牌等可能触发怪物选框的场景，可以直接点选地图怪物，按怪物行动顺序排列并支持顶部种类筛选，同一格怪物按挑战顺序排序（园林偶现怪海找不到怪物于是做了这个 mod）";
 
-        private sealed class TitleStyleSnapshot
-        {
-            public TextFormat NativeFormat;
-            public Color Color;
-            public float Stroke;
-            public Color StrokeColor;
-            public int Size;
-            public bool UsesNameTemplate;
-        }
-
-        private sealed class CategoryCardHandle
-        {
-            public UIButton_MonsterItem Card;
-            public GTextField CustomTitleField;
-            public TitleStyleSnapshot NativeTitleStyle;
-        }
-
-        private sealed class BackButtonWidget
+        private sealed class BackSlotWidget
         {
             public GComponent Root;
-            public GLoader MonsterIcon;
+            public GGraph Bg;
             public GLoader ArrowIcon;
-            public GTextField ArrowFallbackText;
-            public GTextField ReturnLabel;
+            public GTextField ArrowFallback;
+            public GTextField Label;
+            public int LastVisualState = -1; // 0=Disabled(全部态), 1=Enabled(筛选态), 2=Hovered
+        }
+
+        private sealed class SpeciesSlotWidget
+        {
+            public MonsterFilterEngine.FilterSpeciesEntry Entry;
+            public GComponent Root;
+            public GGraph Bg;
+            public GLoader Icon;
+            public GTextField FallbackInitial;
+            public GTextField CountLabel;
+            public GGraph SelectedBadgeBg;
+            public GTextField SelectedBadgeCheck;
+            public int LastVisualState = -1;
+        }
+
+        private sealed class FilterBarWidget
+        {
+            public GComponent Root;
+            public GGraph BarBg;
+            public BackSlotWidget BackSlot;
+            public GGraph Divider;
+            public List<SpeciesSlotWidget> SpeciesSlots = new List<SpeciesSlotWidget>();
+            public float SlotSize = DefaultSlotSize;
+            public float SlotGap = DefaultSlotGap;
+            public float BarScale = 1f;
+        }
+
+        private sealed class HoverTipWidget
+        {
+            public GComponent Root;
+            public GGraph Bg;
+            public GTextField Label;
         }
 
         private sealed class ActiveSession
@@ -93,19 +149,20 @@ namespace PveSelectEnhanceMod
             public GList NativeList;
             public GComponent OverlayHost;
             public GList DisplayList;
-            public BackButtonWidget BackWidget;
+            public FilterBarWidget FilterBar;
+            public HoverTipWidget HoverTip;
             public ListItemRenderer SourceRenderer;
-            public MonsterGroupingEngine.GroupingPlan Plan;
+            public MonsterFilterEngine.FilterPlan Plan;
             public List<UIButton_MonsterItem> OriginalButtons = new List<UIButton_MonsterItem>();
             public Dictionary<int, UIButton_MonsterItem> ButtonByOriginalIndex = new Dictionary<int, UIButton_MonsterItem>();
-            public Dictionary<int, CategoryCardHandle> CategoryCards = new Dictionary<int, CategoryCardHandle>();
             public float BaseListX;
             public float BaseListY;
             public float BaseListWidth;
             public float BaseListHeight;
-            public int? CurrentCategoryHeroId;
-            public float SavedOverviewScrollX;
-            public bool IsInOverview => !CurrentCategoryHeroId.HasValue;
+            public int? ActiveFilterHeroId;
+            public float SavedAllScrollX;
+            public bool HoveredBack;
+            public int? HoveredSpeciesHeroId;
         }
 
         private readonly GroupConfig _cfg = new GroupConfig();
@@ -130,6 +187,8 @@ namespace PveSelectEnhanceMod
         private bool _backArrowLoadAttempted;
         private bool _inBattleScene;
         private bool _updateErrorLogged;
+        private bool _hadRollback;
+        private bool _focusProbeUnsupported;
 
         public PveSelectEnhanceController()
         {
@@ -149,6 +208,7 @@ namespace PveSelectEnhanceMod
                 _cfg.LoadFrom(Config);
             }
             _updateErrorLogged = false;
+            _hadRollback = false;
             _boardSelector = new BoardClickSelector(Log, OnBoardCandidateClicked, () => ReadSelectedPlayerIds(_activeWindow));
             _tileOrderController = new MonsterTileOrderController(Log);
 
@@ -166,16 +226,13 @@ namespace PveSelectEnhanceMod
             }
 
             Log.Info(string.Format(
-                "PVE 对局选择增强 v{0} 已就绪（enabled={1}，怪物点选={2}[仅隐藏态={3}]，同格排序={4}，怪物折叠={5}[阈值={6}，描边色={7}，字色={8}]，场景订阅={9}）。",
+                "PVE 对局选择增强 v{0} 已就绪（enabled={1}，怪物点选={2}[仅隐藏态={3}]，同格排序={4}，种类筛选={5}，场景订阅={6}）。",
                 Version,
                 _cfg.Enabled,
                 _cfg.EnableBoardClickSelect,
                 _cfg.BoardSelectOnlyWhenHidden,
                 _cfg.EnableMonsterTileOrder,
-                _cfg.EnableMonsterGrouping,
-                _cfg.EffectiveThreshold,
-                _cfg.HasCustomStrokeColor ? _cfg.EffectiveStrokeColorHex : "游戏默认",
-                _cfg.HasCustomNameColor ? _cfg.EffectiveNameColorHex : "游戏默认",
+                _cfg.EnableMonsterFilter,
                 subscribed));
         }
 
@@ -183,6 +240,7 @@ namespace PveSelectEnhanceMod
         {
             try
             {
+                bool prevEnableFilter = _cfg.EnableMonsterFilter;
                 if (Config != null)
                 {
                     GroupConfig.PopulateDefaults(Config);
@@ -205,6 +263,7 @@ namespace PveSelectEnhanceMod
                     CleanupBoardSelector();
                     DetachWindowHook();
                     _lastSeenRenderer = null;
+                    _hadRollback = false;
                     _inBattleScene = false;
                     UnloadBackArrowTexture();
                     return;
@@ -228,6 +287,7 @@ namespace PveSelectEnhanceMod
                     _boardSelector?.Detach();
                 }
                 else if (_boardSelector != null && !_boardSelector.HasSession &&
+                         IsAllowedFilterBattleScope() &&
                          _activeWindow != null && !_activeWindow.isDisposed && _activeWindow.isShowing &&
                          _activeView != null && _activeNativeList != null && !_activeNativeList.isDisposed && _activeNativeList.touchable &&
                          _activeCandidates != null && _activeCandidates.Count > 0)
@@ -236,37 +296,24 @@ namespace PveSelectEnhanceMod
                     _boardSelector.Tick(_cfg.BoardSelectOnlyWhenHidden, _activeNativeList.touchable);
                 }
 
-                // 怪物折叠子开关热重载
-                if (!_cfg.EnableMonsterGrouping)
+                // 种类筛选子开关热重载
+                if (!_cfg.EnableMonsterFilter)
                 {
                     if (_session != null)
                     {
                         ListItemRenderer keepRenderer = _session.SourceRenderer;
                         CleanupSession(restoreOriginalToNativeList: true);
                         _lastSeenRenderer = keepRenderer;
-                        Log.Info("已关闭「怪物折叠」子开关，当前选择列表已即时恢复原版平铺。");
+                        Log.Info("已关闭「种类筛选」子开关，当前选择列表已即时恢复原版平铺。");
                     }
                     UnloadBackArrowTexture();
                     return;
                 }
 
-                if (_session != null)
+                if (((!prevEnableFilter && _cfg.EnableMonsterFilter) || _hadRollback) && _session == null)
                 {
-                    // 阈值调高导致当前已折叠弹窗不再满足分组条件时，即时还原原版平铺
-                    if (_session.OriginalButtons.Count < _cfg.EffectiveThreshold)
-                    {
-                        ListItemRenderer keepRenderer = _session.SourceRenderer;
-                        CleanupSession(restoreOriginalToNativeList: true);
-                        _lastSeenRenderer = keepRenderer;
-                        Log.Info("新阈值高于当前弹窗怪物数量，已即时还原为原版平铺列表。");
-                        return;
-                    }
-
-                    RefreshActiveSessionTitleStyles();
-                }
-                else
-                {
-                    // 若当前弹窗正以未折叠态显示，且用户刚开启折叠或把阈值调低，清空缓存以在下一帧即时重算
+                    // 仅当「种类筛选」由关切开、或此前因异常触发过回退时清空缓存以重新挂载，避免改无关子开关触发棋盘轮廓闪烁
+                    _hadRollback = false;
                     _lastSeenRenderer = null;
                 }
             }
@@ -291,6 +338,7 @@ namespace PveSelectEnhanceMod
                 DetachWindowHook();
                 _lastSeenRenderer = null;
                 _updateErrorLogged = false;
+                _hadRollback = false;
             }
             if (_subscribedSceneManager == null)
             {
@@ -311,6 +359,7 @@ namespace PveSelectEnhanceMod
             CleanupBoardSelector();
             DetachWindowHook();
             _lastSeenRenderer = null;
+            _hadRollback = false;
             UnloadBackArrowTexture();
         }
 
@@ -464,9 +513,18 @@ namespace PveSelectEnhanceMod
                 {
                     _session.DisplayList.touchable = allowInteract;
                 }
-                if (_session.BackWidget != null && _session.BackWidget.Root != null && !_session.BackWidget.Root.isDisposed && _session.BackWidget.Root.touchable != allowInteract)
+                if (_session.FilterBar != null && _session.FilterBar.Root != null && !_session.FilterBar.Root.isDisposed &&
+                    _session.FilterBar.Root.touchable != allowInteract)
                 {
-                    _session.BackWidget.Root.touchable = allowInteract;
+                    _session.FilterBar.Root.touchable = allowInteract;
+                    if (!allowInteract)
+                    {
+                        ClearHoverState(_session);
+                    }
+                }
+                if (!TryCheckAppFocused())
+                {
+                    ClearHoverState(_session);
                 }
             }
 
@@ -492,7 +550,7 @@ namespace PveSelectEnhanceMod
             }
 
             _lastSeenRenderer = renderer;
-            TryActivateGroupingForCurrentList(window, view, nativeList, renderer);
+            TryActivateFilterForCurrentList(window, view, nativeList, renderer);
         }
 
         private void EnsureWindowHooked(BattleSelectMonsterWindow window)
@@ -579,12 +637,11 @@ namespace PveSelectEnhanceMod
                 bool isNowSelected = selectedAfter.Contains(candidate.PlayerId);
                 int selectedCountAfter = selectedAfter.Count;
 
-                // 2) 若处于隐藏态且点选后目标为已选态，先自动恢复显示选怪框，确保后续展开二级列表/入场动画/滚动箭头在可见态完成
+                // 2) 若处于隐藏态且点选后目标为已选态，先自动恢复显示选怪框，确保后续切回全部态与滚动定位在可见态完成
                 bool restoredWindow = false;
                 if (BoardOutlinePolicy.ShouldRestoreHiddenWindow(wasHidden, autoShowWindow: true, isNowSelected)
                     && _activeView != null && _activeView.Hide != null && _activeView.Hide.selectedIndex != 0)
                 {
-                    // Controller.set_selectedIndex(0) 会同步 ApplyController(GearDisplay) 并派发 onChanged 恢复覆盖层
                     _activeView.Hide.selectedIndex = 0;
                     if (_session == null && _activeNativeList != null && !_activeNativeList.isDisposed)
                     {
@@ -593,28 +650,21 @@ namespace PveSelectEnhanceMod
                     restoredWindow = true;
                 }
 
-                // 3) 若当前处于折叠会话，自动同步角标并定位到该怪所在视图（仅怪物多怪组展开二级列表并滚入视野高亮）
+                // 3) 若当前处于筛选会话：棋盘选择了另一类怪（或非怪物）时自动切回全部态，再定位该目标并刷新已选指示
+                bool clearedFilter = false;
                 if (_session != null && _session.DisplayList != null && !_session.DisplayList.isDisposed)
                 {
-                    RefreshCategorySelectionBadges(_session);
-
-                    bool enteredMultiGroup = false;
-                    if (candidate.IsMonster)
+                    if (MonsterFilterEngine.ShouldClearFilterOnBoardClick(
+                        _session.ActiveFilterHeroId,
+                        candidate.IsMonster,
+                        candidate.HeroId))
                     {
-                        MonsterGroupingEngine.MonsterGroup group = FindGroup(_session.Plan, candidate.HeroId);
-                        if (group != null && group.IsMulti)
-                        {
-                            enteredMultiGroup = true;
-                            if (!_session.CurrentCategoryHeroId.HasValue || _session.CurrentCategoryHeroId.Value != candidate.HeroId)
-                            {
-                                EnterCategory(candidate.HeroId);
-                            }
-                        }
+                        ApplyFilterSelection(null, restoreScrollOnReturn: false);
+                        clearedFilter = true;
                     }
-
-                    if (!enteredMultiGroup && !_session.IsInOverview)
+                    else
                     {
-                        ReturnToOverview();
+                        RefreshFilterBarSelectionBadges(_session);
                     }
 
                     int childIdx = _session.DisplayList.GetChildIndex(candidate.Button);
@@ -641,17 +691,19 @@ namespace PveSelectEnhanceMod
                 if (clickAction == BoardClickAction.KeepSelectedAndRestore)
                 {
                     Log.Info(string.Format(
-                        "棋盘直点保持已选目标并恢复选框：{0}（恢复显示={1}，已选={2}）。",
+                        "棋盘直点保持已选目标并恢复选框：{0}（恢复显示={1}，切回全部={2}，已选={3}）。",
                         label,
                         restoredWindow,
+                        clearedFilter,
                         selectedCountAfter));
                 }
                 else if (isNowSelected)
                 {
                     Log.Info(string.Format(
-                        "棋盘直点选中目标：{0}（隐藏恢复={1}，已选={2}）。",
+                        "棋盘直点选中目标：{0}（隐藏恢复={1}，切回全部={2}，已选={3}）。",
                         label,
                         restoredWindow,
+                        clearedFilter,
                         selectedCountAfter));
                 }
                 else if (!wasSelected)
@@ -665,9 +717,10 @@ namespace PveSelectEnhanceMod
                 else
                 {
                     Log.Info(string.Format(
-                        "棋盘直点取消选中目标：{0}（隐藏态={1}，已选={2}）。",
+                        "棋盘直点取消选中目标：{0}（隐藏态={1}，切回全部={2}，已选={3}）。",
                         label,
                         wasHidden,
+                        clearedFilter,
                         selectedCountAfter));
                 }
             }
@@ -681,14 +734,14 @@ namespace PveSelectEnhanceMod
         {
             try
             {
-                if (_session != null && _session.IsInOverview)
+                if (_session != null)
                 {
-                    RefreshCategorySelectionBadges(_session);
+                    RefreshFilterBarSelectionBadges(_session);
                 }
             }
             catch (Exception ex)
             {
-                Log.Warn("刷新类别已选角标失败：" + ex.Message);
+                Log.Warn("刷新种类已选标记失败：" + ex.Message);
             }
         }
 
@@ -716,7 +769,7 @@ namespace PveSelectEnhanceMod
             }
         }
 
-        private void TryActivateGroupingForCurrentList(
+        private void TryActivateFilterForCurrentList(
             BattleSelectMonsterWindow window,
             UIBattleSelectMonsterWindow view,
             GList nativeList,
@@ -731,13 +784,22 @@ namespace PveSelectEnhanceMod
             }
             CleanupBoardSelector();
 
+            if (!IsAllowedFilterBattleScope())
+            {
+                nativeList.visible = true;
+                Log.Info(string.Format("当前非常规 PVE 运行对局，选框点选与种类筛选均保持原版平铺（共 {0} 项）。", nativeList.numChildren));
+                return;
+            }
+
             BattleLogic battle = TryGetBattleLogic();
             if (battle == null)
                 return;
 
+            Dictionary<long, int> spawnOrderMap = BuildMonsterSpawnOrderMap(battle);
+
             int childCount = nativeList.numChildren;
             var originalButtons = new List<UIButton_MonsterItem>(childCount);
-            var descriptors = new List<MonsterGroupingEngine.MonsterItemDescriptor>(childCount);
+            var descriptors = new List<MonsterFilterEngine.MonsterTargetDescriptor>(childCount);
             var candidates = new List<BoardClickSelector.CandidateItem>(childCount);
 
             for (int i = 0; i < childCount; i++)
@@ -755,15 +817,28 @@ namespace PveSelectEnhanceMod
                     return;
                 }
 
-                int heroId = targetData.player.Hero.HeroId;
+                Hero hero = targetData.player.Hero;
+                int heroId = hero.HeroId;
                 bool isMonster = targetData.characterType == CharacterType.Monster;
                 string displayName = ResolveDisplayName(heroId, targetData.characterType, btn);
+                string iconUrl = ResolveMonsterIconUrl(targetData, btn);
                 string ordinText = (btn.txt_Ordin != null && btn.txt_Ordin.visible && !string.IsNullOrWhiteSpace(btn.txt_Ordin.text))
                     ? btn.txt_Ordin.text.Trim()
                     : string.Empty;
 
+                int spawnSeq = ResolveSpawnOrder(playerId, spawnOrderMap, fallbackIndex: i);
+
                 originalButtons.Add(btn);
-                descriptors.Add(new MonsterGroupingEngine.MonsterItemDescriptor(i, playerId, heroId, displayName, isMonster));
+                descriptors.Add(new MonsterFilterEngine.MonsterTargetDescriptor(
+                    i,
+                    playerId,
+                    heroId,
+                    displayName,
+                    iconUrl,
+                    isMonster,
+                    hero.ActionWeight,
+                    spawnSeq,
+                    hero.MonsterIndex));
                 candidates.Add(new BoardClickSelector.CandidateItem
                 {
                     Index = i,
@@ -789,35 +864,29 @@ namespace PveSelectEnhanceMod
                 _boardSelector.Tick(_cfg.BoardSelectOnlyWhenHidden, nativeList.touchable);
             }
 
-            if (!_cfg.EnableMonsterGrouping)
+            if (!_cfg.EnableMonsterFilter)
             {
-                // 原生 Hide 控制器经由 GearDisplay._internalVisible 管控显隐，非折叠态保持 _visible=true 避免与控制器解耦
                 nativeList.visible = true;
-                Log.Info(string.Format("「怪物折叠」子开关已关闭，保持原版平铺（共 {0} 项）。", childCount));
+                Log.Info(string.Format("「种类筛选」子开关已关闭，保持原版平铺（共 {0} 项）。", childCount));
                 return;
             }
 
-            MonsterGroupingEngine.GroupingPlan plan =
-                MonsterGroupingEngine.BuildPlan(descriptors, _cfg.EffectiveThreshold);
+            List<MonsterFilterEngine.MapMonsterSpeciesInfo> mapMonsters = CollectAliveMapMonsters(battle, spawnOrderMap);
+            MonsterFilterEngine.FilterPlan plan = MonsterFilterEngine.BuildPlan(descriptors, mapMonsters);
 
-            if (!plan.ShouldGroup)
+            if (!plan.ShouldActivate)
             {
                 nativeList.visible = true;
-                string skipReason = childCount < _cfg.EffectiveThreshold
-                    ? "未达阈值"
-                    : (plan.Groups.Count <= 1 ? "仅单一怪种" : "无同类多怪组");
-                Log.Info(string.Format(
-                    "本次选目标保持原版平铺（共 {0} 项，分 {1} 组，原因={2}，阈值={3}）。",
-                    childCount,
-                    plan.Groups.Count,
-                    skipReason,
-                    _cfg.EffectiveThreshold));
+                string skipReason = childCount <= 1
+                    ? "候选数量<=1"
+                    : (plan.SelectableSpeciesCount == 0 ? "无怪物候选" : "选框内仅单一怪物种类");
+                Log.Info(string.Format("本次选目标保持原版平铺（共 {0} 项，原因={1}）。", childCount, skipReason));
                 return;
             }
 
             GList clonedDisplayList = null;
-            BackButtonWidget backWidget = null;
-            var categoryCards = new Dictionary<int, CategoryCardHandle>();
+            FilterBarWidget filterBar = null;
+            HoverTipWidget hoverTip = null;
             GComponent overlayHost = null;
 
             try
@@ -827,33 +896,14 @@ namespace PveSelectEnhanceMod
                     return;
 
                 NTexture arrowTex = EnsureBackArrowTexture();
-                backWidget = CreateBackButtonWidget(originalButtons[0], arrowTex);
-                if (backWidget == null)
+                filterBar = CreateFilterBarWidget(plan, arrowTex, nativeList.width, nativeList.touchable);
+                if (filterBar == null)
                 {
                     clonedDisplayList.Dispose();
                     return;
                 }
 
-                int multiGroupCount = 0;
-                for (int i = 0; i < plan.Groups.Count; i++)
-                {
-                    MonsterGroupingEngine.MonsterGroup group = plan.Groups[i];
-                    if (!group.IsMulti)
-                        continue;
-
-                    UIButton_MonsterItem sampleBtn = originalButtons[group.Members[0].OriginalIndex];
-                    CategoryCardHandle handle = CreateCategoryCard(group, sampleBtn);
-                    if (handle == null)
-                    {
-                        DisposeCategoryCards(categoryCards);
-                        DisposeBackWidgetSafe(backWidget);
-                        clonedDisplayList.Dispose();
-                        return;
-                    }
-
-                    categoryCards[group.HeroId] = handle;
-                    multiGroupCount++;
-                }
+                hoverTip = CreateHoverTipWidget();
 
                 overlayHost = new GComponent();
                 overlayHost.name = "cesium-pve-select-overlay";
@@ -868,7 +918,8 @@ namespace PveSelectEnhanceMod
                     view.AddChild(overlayHost);
 
                 overlayHost.AddChild(clonedDisplayList);
-                overlayHost.AddChild(backWidget.Root);
+                overlayHost.AddChild(filterBar.Root);
+                overlayHost.AddChild(hoverTip.Root);
 
                 var session = new ActiveSession
                 {
@@ -877,10 +928,10 @@ namespace PveSelectEnhanceMod
                     NativeList = nativeList,
                     OverlayHost = overlayHost,
                     DisplayList = clonedDisplayList,
-                    BackWidget = backWidget,
+                    FilterBar = filterBar,
+                    HoverTip = hoverTip,
                     SourceRenderer = renderer,
                     Plan = plan,
-                    CategoryCards = categoryCards,
                     BaseListX = nativeList.x,
                     BaseListY = nativeList.y,
                     BaseListWidth = nativeList.width,
@@ -895,12 +946,8 @@ namespace PveSelectEnhanceMod
                     btn.onClick.Add(_onRealButtonPostClickCallback);
                 }
 
-                foreach (KeyValuePair<int, CategoryCardHandle> kv in session.CategoryCards)
-                {
-                    int targetHeroId = kv.Key;
-                    kv.Value.Card.onClick.Set(() => EnterCategory(targetHeroId));
-                }
-                session.BackWidget.Root.onClick.Set(ReturnToOverview);
+                BindFilterBarEvents(session);
+                LayoutFilterBar(session);
 
                 if (clonedDisplayList.scrollPane != null)
                 {
@@ -916,19 +963,42 @@ namespace PveSelectEnhanceMod
                 nativeList.visible = false;
 
                 _session = session;
-                RenderOverview(restoreScroll: false);
+                _hadRollback = false;
+                RenderCurrentFilterList(_session, restoreScroll: false);
+                RefreshFilterBarVisuals(_session);
                 SyncOverlayVisibilityWithHideController(_session);
 
+                int selectableSpecies = 0;
+                int disabledSpecies = 0;
+                for (int i = 0; i < plan.Species.Count; i++)
+                {
+                    if (plan.Species[i].HasSelectableCandidate) selectableSpecies++;
+                    else disabledSpecies++;
+                }
+
+                string titleDiag = view.txt_Title != null
+                    ? string.Format("({0:F0},{1:F0},{2:F0}x{3:F0},vis={4})", view.txt_Title.x, view.txt_Title.y, view.txt_Title.width, view.txt_Title.height, view.txt_Title.visible)
+                    : "null";
                 Log.Info(string.Format(
-                    "已启用分类折叠（共 {0} 只目标 → {1} 个分组，其中 {2} 个多怪扇形折叠组，阈值={3}）。",
+                    "已启用怪物种类筛选条（候选={0}，地图怪种={1}[可选={2}，禁用={3}]，list=({4:F0},{5:F0},{6:F0}x{7:F0})，title={8}，bar=({9:F0},{10:F0},{11:F0}x{12:F0},scale={13:F2})）。",
                     childCount,
-                    plan.Groups.Count,
-                    multiGroupCount,
-                    _cfg.EffectiveThreshold));
+                    plan.Species.Count,
+                    selectableSpecies,
+                    disabledSpecies,
+                    nativeList.x,
+                    nativeList.y,
+                    nativeList.width,
+                    nativeList.height,
+                    titleDiag,
+                    filterBar.Root.x,
+                    filterBar.Root.y,
+                    filterBar.Root.width * filterBar.BarScale,
+                    filterBar.Root.height * filterBar.BarScale,
+                    filterBar.BarScale));
             }
             catch (Exception ex)
             {
-                Log.Warn("初始化怪物分类覆盖层失败，已自动回退原版列表：" + ex.Message);
+                Log.Warn("初始化怪物种类筛选覆盖层失败，已自动回退原版列表：" + ex.Message);
 
                 if (_session != null)
                 {
@@ -936,9 +1006,8 @@ namespace PveSelectEnhanceMod
                 }
                 else
                 {
-                    // 在 _session 尚未赋值前失败，确保所有临时控件干净释放且原版按钮完整保留在 nativeList 中
-                    DisposeCategoryCards(categoryCards);
-                    DisposeBackWidgetSafe(backWidget);
+                    DisposeFilterBarSafe(filterBar);
+                    DisposeHoverTipSafe(hoverTip);
                     if (overlayHost != null && !overlayHost.isDisposed)
                     {
                         overlayHost.RemoveFromParent();
@@ -955,16 +1024,1051 @@ namespace PveSelectEnhanceMod
             }
         }
 
+        private Dictionary<long, int> BuildMonsterSpawnOrderMap(BattleLogic battle)
+        {
+            var map = new Dictionary<long, int>();
+
+            // 1) 优先取服务端下发的 RoomInfo.Monsters 顺序（不依赖同格排序开关）
+            RoomInfo roomInfo = TryGetCurrentRoomInfo();
+            if (roomInfo != null && roomInfo.Monsters != null)
+            {
+                for (int i = 0; i < roomInfo.Monsters.Count; i++)
+                {
+                    RoomPlayer rp = roomInfo.Monsters[i];
+                    if (rp != null && rp.Id > 0 && !map.ContainsKey(rp.Id))
+                    {
+                        map[rp.Id] = i + 1;
+                    }
+                }
+            }
+
+            // 2) 若同格排序开启且已实时追踪了刷怪序号（含中途 MonsterRefreshS2C），覆盖为实时序号
+            // 3) 否则以 BattleLogic.PlayerDatas 的追加下标作为次级兜底（新刷怪总追加在尾部）
+            if (battle != null && battle.PlayerDatas != null)
+            {
+                for (int i = 0; i < battle.PlayerDatas.Count; i++)
+                {
+                    BattlePlayerData pd = battle.PlayerDatas[i];
+                    if (pd == null || pd.characterType != CharacterType.Monster || pd.player == null || pd.player.Id <= 0)
+                        continue;
+
+                    long id = pd.player.Id;
+                    int hint = _tileOrderController != null ? _tileOrderController.GetSpawnOrderHint(id) : int.MaxValue;
+                    if (hint != int.MaxValue)
+                    {
+                        map[id] = hint;
+                    }
+                    else if (!map.ContainsKey(id))
+                    {
+                        map[id] = 100000 + i;
+                    }
+                }
+            }
+
+            return map;
+        }
+
+        private static int ResolveSpawnOrder(long playerId, Dictionary<long, int> spawnOrderMap, int fallbackIndex)
+        {
+            if (spawnOrderMap != null && spawnOrderMap.TryGetValue(playerId, out int seq))
+                return seq;
+            return 200000 + fallbackIndex;
+        }
+
+        private static List<MonsterFilterEngine.MapMonsterSpeciesInfo> CollectAliveMapMonsters(
+            BattleLogic battle,
+            Dictionary<long, int> spawnOrderMap)
+        {
+            var result = new List<MonsterFilterEngine.MapMonsterSpeciesInfo>();
+            if (battle == null || battle.PlayerDatas == null)
+                return result;
+
+            BattlePlayerData selfData = battle.GetSelfPlayerData();
+            int? selfTeamId = (selfData != null && selfData.player != null)
+                ? (int?)selfData.player.TeamId
+                : null;
+
+            List<BattlePlayerData> all = battle.PlayerDatas;
+            for (int i = 0; i < all.Count; i++)
+            {
+                BattlePlayerData pd = all[i];
+                if (pd == null || pd.characterType != CharacterType.Monster || pd.player == null || pd.player.Hero == null)
+                    continue;
+
+                if (pd.Property == null || pd.Property.HP == null || pd.Property.HP.Value <= 0)
+                    continue;
+
+                if (!IsCharacterAliveAndVisibleSafe(pd.CharacterInst))
+                    continue;
+
+                // 排除同队友方怪（若某效果牌本身允许选友方怪，会通过候选列表自动并入）
+                if (selfTeamId.HasValue && pd.player.TeamId == selfTeamId.Value)
+                    continue;
+
+                Hero hero = pd.player.Hero;
+                int heroId = hero.HeroId;
+                long playerId = pd.player.Id;
+                string displayName = ResolveDisplayName(heroId, CharacterType.Monster, null);
+                string iconUrl = ResolveMonsterIconUrl(pd, null);
+                int spawnSeq = ResolveSpawnOrder(playerId, spawnOrderMap, fallbackIndex: i);
+
+                result.Add(new MonsterFilterEngine.MapMonsterSpeciesInfo(
+                    playerId,
+                    heroId,
+                    displayName,
+                    iconUrl,
+                    hero.ActionWeight,
+                    spawnSeq,
+                    hero.MonsterIndex));
+            }
+
+            return result;
+        }
+
+        private void BindFilterBarEvents(ActiveSession session)
+        {
+            if (session == null || session.FilterBar == null)
+                return;
+
+            BackSlotWidget back = session.FilterBar.BackSlot;
+            if (back != null && back.Root != null)
+            {
+                back.Root.onClick.Set(() => OnBackSlotClicked());
+                back.Root.onRollOver.Add(() => OnBackSlotHoverChanged(true));
+                back.Root.onRollOut.Add(() => OnBackSlotHoverChanged(false));
+            }
+
+            List<SpeciesSlotWidget> slots = session.FilterBar.SpeciesSlots;
+            for (int i = 0; i < slots.Count; i++)
+            {
+                SpeciesSlotWidget slot = slots[i];
+                if (slot == null || slot.Root == null || !slot.Entry.HasSelectableCandidate)
+                    continue;
+
+                int targetHeroId = slot.Entry.HeroId;
+                slot.Root.onClick.Set(() => OnSpeciesSlotClicked(targetHeroId));
+                slot.Root.onRollOver.Add(() => OnSpeciesSlotHoverChanged(targetHeroId, true));
+                slot.Root.onRollOut.Add(() => OnSpeciesSlotHoverChanged(targetHeroId, false));
+            }
+        }
+
+        private static bool CanInteractWithSession(ActiveSession session)
+        {
+            return session != null
+                && session.Window != null
+                && !session.Window.isDisposed
+                && session.Window.isShowing
+                && session.NativeList != null
+                && !session.NativeList.isDisposed
+                && session.NativeList.touchable
+                && !IsHiddenByController(session.View);
+        }
+
+        private void OnBackSlotClicked()
+        {
+            if (!CanInteractWithSession(_session) || !_session.ActiveFilterHeroId.HasValue)
+                return;
+
+            try
+            {
+                ApplyFilterSelection(null, restoreScrollOnReturn: true);
+            }
+            catch (Exception ex)
+            {
+                Log.Warn("点击筛选返回按钮失败，已回退原版列表：" + ex.Message);
+                SafeRollbackSession();
+            }
+        }
+
+        private void OnSpeciesSlotClicked(int heroId)
+        {
+            if (!CanInteractWithSession(_session) || _session.Plan == null)
+                return;
+
+            try
+            {
+                MonsterFilterEngine.FilterSpeciesEntry entry = _session.Plan.FindSpecies(heroId);
+                if (entry == null || !entry.HasSelectableCandidate)
+                    return;
+
+                int? nextFilter = MonsterFilterEngine.ResolveNextFilterHeroId(
+                    _session.ActiveFilterHeroId,
+                    heroId,
+                    entry.HasSelectableCandidate);
+
+                if (nextFilter == _session.ActiveFilterHeroId)
+                    return;
+
+                bool returningToAll = _session.ActiveFilterHeroId.HasValue && !nextFilter.HasValue;
+                ApplyFilterSelection(nextFilter, restoreScrollOnReturn: returningToAll);
+            }
+            catch (Exception ex)
+            {
+                Log.Warn("切换怪物种类筛选失败，已回退原版列表：" + ex.Message);
+                SafeRollbackSession();
+            }
+        }
+
+        private void OnBackSlotHoverChanged(bool hovered)
+        {
+            if (_session == null || _session.FilterBar == null || IsTouchScreenSafe())
+                return;
+
+            if (hovered && (!CanInteractWithSession(_session) || !_session.ActiveFilterHeroId.HasValue))
+                return;
+
+            if (_session.HoveredBack == hovered)
+                return;
+
+            _session.HoveredBack = hovered;
+            bool clearedSpeciesHover = false;
+            if (hovered && _session.HoveredSpeciesHeroId.HasValue)
+            {
+                _session.HoveredSpeciesHeroId = null;
+                clearedSpeciesHover = true;
+                HideHoverTip(_session);
+            }
+
+            if (clearedSpeciesHover)
+            {
+                RefreshFilterBarVisuals(_session);
+            }
+            else
+            {
+                RefreshBackSlotVisual(_session);
+            }
+        }
+
+        private void OnSpeciesSlotHoverChanged(int heroId, bool hovered)
+        {
+            if (_session == null || _session.FilterBar == null || _session.Plan == null || IsTouchScreenSafe())
+                return;
+
+            if (hovered && !CanInteractWithSession(_session))
+                return;
+
+            if (hovered)
+            {
+                MonsterFilterEngine.FilterSpeciesEntry entry = _session.Plan.FindSpecies(heroId);
+                if (entry == null || !entry.HasSelectableCandidate)
+                    return;
+
+                if (_session.HoveredSpeciesHeroId.HasValue && _session.HoveredSpeciesHeroId.Value == heroId)
+                    return;
+
+                _session.HoveredBack = false;
+                _session.HoveredSpeciesHeroId = heroId;
+                RefreshFilterBarVisuals(_session);
+                ShowHoverTipForSpecies(_session, heroId);
+            }
+            else
+            {
+                if (!_session.HoveredSpeciesHeroId.HasValue || _session.HoveredSpeciesHeroId.Value != heroId)
+                    return;
+
+                _session.HoveredSpeciesHeroId = null;
+                RefreshFilterBarVisuals(_session);
+                HideHoverTip(_session);
+            }
+        }
+
+        private void ApplyFilterSelection(int? nextFilterHeroId, bool restoreScrollOnReturn)
+        {
+            if (_session == null || _session.DisplayList == null || _session.DisplayList.isDisposed)
+                return;
+
+            GList displayList = _session.DisplayList;
+
+            // 从全部态进入筛选态前记录滚动位置，返回全部态时还原
+            if (!_session.ActiveFilterHeroId.HasValue && nextFilterHeroId.HasValue && displayList.scrollPane != null)
+            {
+                _session.SavedAllScrollX = displayList.scrollPane.posX;
+            }
+
+            _session.ActiveFilterHeroId = nextFilterHeroId;
+            _session.HoveredBack = false;
+            _session.HoveredSpeciesHeroId = null;
+            HideHoverTip(_session);
+
+            RenderCurrentFilterList(_session, restoreScroll: restoreScrollOnReturn && !nextFilterHeroId.HasValue);
+            RefreshFilterBarVisuals(_session);
+        }
+
+        private void RenderCurrentFilterList(ActiveSession session, bool restoreScroll)
+        {
+            if (session == null || session.DisplayList == null || session.DisplayList.isDisposed)
+                return;
+
+            GList displayList = session.DisplayList;
+            DetachAllChildrenWithoutDispose(displayList);
+
+            IList<int> visibleIndices = session.Plan.GetVisibleOriginalIndices(session.ActiveFilterHeroId);
+            for (int i = 0; i < visibleIndices.Count; i++)
+            {
+                int origIdx = visibleIndices[i];
+                if (session.ButtonByOriginalIndex.TryGetValue(origIdx, out UIButton_MonsterItem realBtn) &&
+                    realBtn != null && !realBtn.isDisposed)
+                {
+                    displayList.AddChild(realBtn);
+                }
+            }
+
+            displayList.EnsureBoundsCorrect();
+            if (displayList.scrollPane != null)
+            {
+                float targetX = restoreScroll ? session.SavedAllScrollX : 0f;
+                displayList.scrollPane.SetPosX(targetX, false);
+            }
+
+            UpdateNativeScrollArrows(session);
+        }
+
+        private void ClearHoverState(ActiveSession session)
+        {
+            if (session == null)
+                return;
+
+            bool hadHover = session.HoveredBack || session.HoveredSpeciesHeroId.HasValue;
+            session.HoveredBack = false;
+            session.HoveredSpeciesHeroId = null;
+            HideHoverTip(session);
+            if (hadHover)
+            {
+                RefreshFilterBarVisuals(session);
+            }
+        }
+
+        private void RefreshFilterBarVisuals(ActiveSession session)
+        {
+            if (session == null || session.FilterBar == null)
+                return;
+
+            RefreshBackSlotVisual(session);
+            RefreshSpeciesSlotsVisual(session);
+            RefreshFilterBarSelectionBadges(session);
+        }
+
+        private static void RefreshBackSlotVisual(ActiveSession session)
+        {
+            if (session == null || session.FilterBar == null || session.FilterBar.BackSlot == null)
+                return;
+
+            BackSlotWidget back = session.FilterBar.BackSlot;
+            if (back.Root == null || back.Root.isDisposed)
+                return;
+
+            bool isFiltered = session.ActiveFilterHeroId.HasValue;
+            int targetState = !isFiltered ? 0 : (session.HoveredBack ? 2 : 1);
+
+            back.Root.touchable = isFiltered;
+
+            if (back.LastVisualState == targetState)
+                return;
+            back.LastVisualState = targetState;
+
+            float slotSize = session.FilterBar.SlotSize;
+            if (targetState == 0)
+            {
+                back.Bg.shape.DrawRoundRect(1.5f, SlotDisabledBorderColor, SlotDisabledFillColor, SlotCornerRadius, SlotCornerRadius, SlotCornerRadius, SlotCornerRadius);
+                back.Root.alpha = 0.40f;
+                TweenSlotScaleSafe(back.Root, 1.0f);
+            }
+            else if (targetState == 1)
+            {
+                back.Bg.shape.DrawRoundRect(1.8f, SlotNormalBorderColor, SlotNormalFillColor, SlotCornerRadius, SlotCornerRadius, SlotCornerRadius, SlotCornerRadius);
+                back.Root.alpha = 1.0f;
+                TweenSlotScaleSafe(back.Root, 1.0f);
+            }
+            else
+            {
+                back.Bg.shape.DrawRoundRect(2.6f, SlotHoverBorderColor, SlotHoverFillColor, SlotCornerRadius, SlotCornerRadius, SlotCornerRadius, SlotCornerRadius);
+                back.Root.alpha = 1.0f;
+                TweenSlotScaleSafe(back.Root, 1.07f);
+            }
+
+            back.Bg.SetSize(slotSize, slotSize);
+        }
+
+        private static void RefreshSpeciesSlotsVisual(ActiveSession session)
+        {
+            if (session == null || session.FilterBar == null)
+                return;
+
+            float slotSize = session.FilterBar.SlotSize;
+            List<SpeciesSlotWidget> slots = session.FilterBar.SpeciesSlots;
+            for (int i = 0; i < slots.Count; i++)
+            {
+                SpeciesSlotWidget slot = slots[i];
+                if (slot == null || slot.Root == null || slot.Root.isDisposed)
+                    continue;
+
+                bool isHovered = session.HoveredSpeciesHeroId.HasValue
+                    && session.HoveredSpeciesHeroId.Value == slot.Entry.HeroId;
+
+                FilterSlotVisualState state = MonsterFilterEngine.ResolveSlotVisualState(
+                    slot.Entry.HasSelectableCandidate,
+                    session.ActiveFilterHeroId,
+                    slot.Entry.HeroId,
+                    isHovered);
+
+                int stateCode = (int)state;
+                if (slot.LastVisualState == stateCode)
+                    continue;
+                slot.LastVisualState = stateCode;
+
+                slot.Bg.SetSize(slotSize, slotSize);
+
+                switch (state)
+                {
+                    case FilterSlotVisualState.Disabled:
+                        slot.Bg.shape.DrawRoundRect(1.5f, SlotDisabledBorderColor, SlotDisabledFillColor, SlotCornerRadius, SlotCornerRadius, SlotCornerRadius, SlotCornerRadius);
+                        slot.Icon.grayed = true;
+                        slot.Icon.alpha = 0.34f;
+                        slot.Root.alpha = 0.85f;
+                        TweenSlotScaleSafe(slot.Root, 1.0f);
+                        break;
+
+                    case FilterSlotVisualState.Normal:
+                        slot.Bg.shape.DrawRoundRect(1.8f, SlotNormalBorderColor, SlotNormalFillColor, SlotCornerRadius, SlotCornerRadius, SlotCornerRadius, SlotCornerRadius);
+                        slot.Icon.grayed = false;
+                        slot.Icon.alpha = 0.96f;
+                        slot.Root.alpha = 1.0f;
+                        if (slot.CountLabel != null) slot.CountLabel.alpha = 0.95f;
+                        TweenSlotScaleSafe(slot.Root, 1.0f);
+                        break;
+
+                    case FilterSlotVisualState.Dimmed:
+                        slot.Bg.shape.DrawRoundRect(1.5f, SlotDimmedBorderColor, SlotDimmedFillColor, SlotCornerRadius, SlotCornerRadius, SlotCornerRadius, SlotCornerRadius);
+                        slot.Icon.grayed = false;
+                        slot.Icon.alpha = 0.40f;
+                        slot.Root.alpha = 0.90f;
+                        if (slot.CountLabel != null) slot.CountLabel.alpha = 0.55f;
+                        TweenSlotScaleSafe(slot.Root, 1.0f);
+                        break;
+
+                    case FilterSlotVisualState.Active:
+                        slot.Bg.shape.DrawRoundRect(2.6f, SlotActiveBorderColor, SlotActiveFillColor, SlotCornerRadius, SlotCornerRadius, SlotCornerRadius, SlotCornerRadius);
+                        slot.Icon.grayed = false;
+                        slot.Icon.alpha = 1.0f;
+                        slot.Root.alpha = 1.0f;
+                        if (slot.CountLabel != null) slot.CountLabel.alpha = 1.0f;
+                        TweenSlotScaleSafe(slot.Root, 1.05f);
+                        break;
+
+                    case FilterSlotVisualState.Hovered:
+                        slot.Bg.shape.DrawRoundRect(2.8f, SlotHoverBorderColor, SlotHoverFillColor, SlotCornerRadius, SlotCornerRadius, SlotCornerRadius, SlotCornerRadius);
+                        slot.Icon.grayed = false;
+                        slot.Icon.alpha = 1.0f;
+                        slot.Root.alpha = 1.0f;
+                        if (slot.CountLabel != null) slot.CountLabel.alpha = 1.0f;
+                        TweenSlotScaleSafe(slot.Root, 1.09f);
+                        break;
+                }
+            }
+        }
+
+        private void RefreshFilterBarSelectionBadges(ActiveSession session)
+        {
+            if (session == null || session.Window == null || session.FilterBar == null)
+                return;
+
+            HashSet<long> selectedIds = ReadSelectedPlayerIds(session.Window);
+            List<SpeciesSlotWidget> slots = session.FilterBar.SpeciesSlots;
+
+            for (int i = 0; i < slots.Count; i++)
+            {
+                SpeciesSlotWidget slot = slots[i];
+                if (slot == null || slot.SelectedBadgeBg == null || slot.SelectedBadgeBg.isDisposed)
+                    continue;
+
+                bool hasSelected = slot.Entry.HasSelectableCandidate
+                    && MonsterFilterEngine.CountSelectedInSpecies(slot.Entry, selectedIds) > 0;
+
+                slot.SelectedBadgeBg.visible = hasSelected;
+                if (slot.SelectedBadgeCheck != null && !slot.SelectedBadgeCheck.isDisposed)
+                {
+                    slot.SelectedBadgeCheck.visible = hasSelected;
+                }
+            }
+        }
+
+        private static void ShowHoverTipForSpecies(ActiveSession session, int heroId)
+        {
+            if (session == null || session.HoverTip == null || session.FilterBar == null || session.OverlayHost == null)
+                return;
+
+            SpeciesSlotWidget targetSlot = null;
+            List<SpeciesSlotWidget> slots = session.FilterBar.SpeciesSlots;
+            for (int i = 0; i < slots.Count; i++)
+            {
+                if (slots[i].Entry.HeroId == heroId)
+                {
+                    targetSlot = slots[i];
+                    break;
+                }
+            }
+
+            if (targetSlot == null || targetSlot.Root == null || targetSlot.Root.isDisposed)
+            {
+                HideHoverTip(session);
+                return;
+            }
+
+            HoverTipWidget tip = session.HoverTip;
+            tip.Label.text = string.Format("{0} ×{1}", targetSlot.Entry.DisplayName, targetSlot.Entry.SelectableCount);
+            float padX = 10f;
+            float padY = 4f;
+            float tipW = Math.Max(60f, tip.Label.width + padX * 2f);
+            float tipH = Math.Max(26f, tip.Label.height + padY * 2f);
+
+            tip.Root.SetSize(tipW, tipH);
+            tip.Bg.SetSize(tipW, tipH);
+            tip.Bg.shape.DrawRoundRect(1.6f, TipBgBorderColor, TipBgFillColor, 8f, 8f, 8f, 8f);
+            tip.Label.SetXY((tipW - tip.Label.width) * 0.5f, (tipH - tip.Label.height) * 0.5f);
+
+            float barScale = session.FilterBar.BarScale;
+            float renderedBarH = session.FilterBar.Root.height * barScale;
+            float slotCenterX = session.FilterBar.Root.x + (targetSlot.Root.x + targetSlot.Root.width * 0.5f) * barScale;
+            float tipX = slotCenterX - tipW * 0.5f;
+            float maxX = Math.Max(8f, session.OverlayHost.width - tipW - 8f);
+            if (tipX < 8f) tipX = 8f;
+            if (tipX > maxX) tipX = maxX;
+
+            float tipY = session.FilterBar.Root.y - tipH - 6f;
+            bool overlapsTitle = false;
+            GTextField titleField = session.View != null ? session.View.txt_Title : null;
+            if (titleField != null && !titleField.isDisposed && titleField.visible && titleField.width > 1f && titleField.height > 1f)
+            {
+                bool hOverlap = tipX < titleField.x + titleField.width + 4f && tipX + tipW > titleField.x - 4f;
+                bool vOverlap = tipY < titleField.y + titleField.height + 2f && tipY + tipH > titleField.y - 2f;
+                overlapsTitle = hOverlap && vOverlap;
+            }
+
+            if (tipY < 8f || overlapsTitle)
+            {
+                tipY = session.FilterBar.Root.y + renderedBarH + 4f;
+            }
+
+            tip.Root.SetXY(tipX, tipY);
+            tip.Root.visible = true;
+        }
+
+        private static void HideHoverTip(ActiveSession session)
+        {
+            if (session != null && session.HoverTip != null && session.HoverTip.Root != null && !session.HoverTip.Root.isDisposed)
+            {
+                session.HoverTip.Root.visible = false;
+            }
+        }
+
+        private static FilterBarWidget CreateFilterBarWidget(
+            MonsterFilterEngine.FilterPlan plan,
+            NTexture arrowTexture,
+            float maxBarWidth,
+            bool initialTouchable)
+        {
+            int speciesCount = plan.Species.Count;
+            ComputeSlotMetrics(speciesCount, maxBarWidth, out float slotSize, out float slotGap);
+
+            GComponent root = new GComponent();
+            root.name = "cesium-pve-select-filter-bar";
+            root.opaque = true; // 拦截条内所有点击，防止点到禁用变暗图标或空隙时穿透误点棋盘怪物
+            root.touchable = initialTouchable;
+
+            GGraph barBg = new GGraph();
+            barBg.touchable = false;
+            root.AddChild(barBg);
+
+            BackSlotWidget backSlot = CreateBackSlotWidget(slotSize, arrowTexture);
+            root.AddChild(backSlot.Root);
+
+            GGraph divider = new GGraph();
+            divider.touchable = false;
+            root.AddChild(divider);
+
+            var widget = new FilterBarWidget
+            {
+                Root = root,
+                BarBg = barBg,
+                BackSlot = backSlot,
+                Divider = divider,
+                SlotSize = slotSize,
+                SlotGap = slotGap
+            };
+
+            for (int i = 0; i < speciesCount; i++)
+            {
+                SpeciesSlotWidget slot = CreateSpeciesSlotWidget(plan.Species[i], slotSize);
+                root.AddChild(slot.Root);
+                widget.SpeciesSlots.Add(slot);
+            }
+
+            ApplyFilterBarInternalLayout(widget, maxBarWidth);
+            return widget;
+        }
+
+        private static void ComputeSlotMetrics(int speciesCount, float maxBarWidth, out float slotSize, out float slotGap)
+        {
+            slotSize = DefaultSlotSize;
+            slotGap = DefaultSlotGap;
+
+            if (maxBarWidth <= 120f || speciesCount <= 0)
+                return;
+
+            float fixedOverhead = BarPaddingX * 2f + DividerGap * 2f + DividerWidth;
+            int totalSlots = 1 + speciesCount; // Back + Species
+            int gapCount = Math.Max(0, speciesCount - 1);
+
+            float defaultWidth = fixedOverhead + totalSlots * DefaultSlotSize + gapCount * DefaultSlotGap;
+            if (defaultWidth <= maxBarWidth)
+                return;
+
+            slotGap = CompactSlotGap;
+            float availForSlots = maxBarWidth - fixedOverhead - gapCount * CompactSlotGap;
+            float fitted = availForSlots / totalSlots;
+            slotSize = fitted < MinSlotSize ? MinSlotSize : (fitted > DefaultSlotSize ? DefaultSlotSize : fitted);
+        }
+
+        private static void ApplyFilterBarInternalLayout(FilterBarWidget bar, float maxBarWidth)
+        {
+            if (bar == null || bar.Root == null || bar.Root.isDisposed)
+                return;
+
+            float slotSize = bar.SlotSize;
+            float slotGap = bar.SlotGap;
+            float barH = slotSize + BarPaddingY * 2f;
+
+            float curX = BarPaddingX;
+            if (bar.BackSlot != null && bar.BackSlot.Root != null)
+            {
+                ResizeBackSlot(bar.BackSlot, slotSize);
+                bar.BackSlot.Root.SetXY(curX, BarPaddingY);
+                curX += slotSize;
+            }
+
+            curX += DividerGap;
+            if (bar.Divider != null)
+            {
+                float divH = Math.Max(24f, slotSize * 0.58f);
+                bar.Divider.SetXY(curX, (barH - divH) * 0.5f);
+                bar.Divider.SetSize(DividerWidth, divH);
+                bar.Divider.DrawRect(DividerWidth, divH, 0, Color.clear, DividerColor);
+            }
+            curX += DividerWidth + DividerGap;
+
+            for (int i = 0; i < bar.SpeciesSlots.Count; i++)
+            {
+                SpeciesSlotWidget slot = bar.SpeciesSlots[i];
+                if (slot != null && slot.Root != null)
+                {
+                    ResizeSpeciesSlot(slot, slotSize);
+                    slot.Root.SetXY(curX, BarPaddingY);
+                }
+                curX += slotSize;
+                if (i + 1 < bar.SpeciesSlots.Count)
+                {
+                    curX += slotGap;
+                }
+            }
+
+            float barW = curX + BarPaddingX;
+            bar.Root.SetSize(barW, barH, ignorePivot: true);
+            bar.BarBg.SetXY(0f, 0f);
+            bar.BarBg.SetSize(barW, barH);
+            bar.BarBg.shape.DrawRoundRect(1.5f, BarBgBorderColor, BarBgFillColor, BarCornerRadius, BarCornerRadius, BarCornerRadius, BarCornerRadius);
+
+            // 若怪种极多导致最小槽宽下仍超出列表宽度，对筛选条整体做等比缩放兜底防止右溢出
+            float scale = 1f;
+            if (maxBarWidth > 120f && barW > maxBarWidth)
+            {
+                scale = Math.Max(0.55f, maxBarWidth / barW);
+            }
+            bar.BarScale = scale;
+            bar.Root.SetScale(scale, scale);
+        }
+
+        private static void ResizeBackSlot(BackSlotWidget back, float slotSize)
+        {
+            if (back == null || back.Root == null || back.Root.isDisposed)
+                return;
+
+            back.Root.SetSize(slotSize, slotSize, ignorePivot: true);
+            back.Bg.SetXY(0f, 0f);
+            back.Bg.SetSize(slotSize, slotSize);
+            back.LastVisualState = -1;
+
+            float arrowDim = slotSize * 0.52f;
+            float arrowX = (slotSize - arrowDim) * 0.5f;
+            float arrowY = slotSize * 0.08f;
+
+            if (back.ArrowIcon != null && !back.ArrowIcon.isDisposed)
+            {
+                back.ArrowIcon.SetXY(arrowX, arrowY);
+                back.ArrowIcon.SetSize(arrowDim, arrowDim);
+            }
+            if (back.ArrowFallback != null && !back.ArrowFallback.isDisposed)
+            {
+                back.ArrowFallback.SetXY(arrowX, arrowY);
+                back.ArrowFallback.SetSize(arrowDim, arrowDim);
+                TextFormat fbFmt = back.ArrowFallback.textFormat;
+                fbFmt.size = ClampInt((int)(slotSize * 0.44f), 22, 36);
+                back.ArrowFallback.textFormat = fbFmt;
+            }
+            if (back.Label != null && !back.Label.isDisposed)
+            {
+                TextFormat lblFmt = back.Label.textFormat;
+                lblFmt.size = ClampInt((int)(slotSize * 0.23f), 13, 18);
+                back.Label.textFormat = lblFmt;
+                float lblH = lblFmt.size + 6f;
+                back.Label.SetXY(2f, slotSize - lblH - 3f);
+                back.Label.SetSize(slotSize - 4f, lblH);
+            }
+        }
+
+        private static void ResizeSpeciesSlot(SpeciesSlotWidget slot, float slotSize)
+        {
+            if (slot == null || slot.Root == null || slot.Root.isDisposed)
+                return;
+
+            slot.Root.SetSize(slotSize, slotSize, ignorePivot: true);
+            slot.Bg.SetXY(0f, 0f);
+            slot.Bg.SetSize(slotSize, slotSize);
+            slot.LastVisualState = -1;
+
+            float iconDim = slotSize - 10f;
+            if (slot.Icon != null && !slot.Icon.isDisposed)
+            {
+                slot.Icon.SetSize(iconDim, iconDim, ignorePivot: true);
+                slot.Icon.SetXY(slotSize * 0.5f, slotSize * 0.5f);
+            }
+
+            if (slot.FallbackInitial != null && !slot.FallbackInitial.isDisposed)
+            {
+                TextFormat initFmt = slot.FallbackInitial.textFormat;
+                initFmt.size = ClampInt((int)(slotSize * 0.42f), 20, 34);
+                slot.FallbackInitial.textFormat = initFmt;
+                slot.FallbackInitial.SetXY(2f, 2f);
+                slot.FallbackInitial.SetSize(slotSize - 4f, slotSize - 4f);
+            }
+
+            if (slot.CountLabel != null && !slot.CountLabel.isDisposed)
+            {
+                TextFormat cntFmt = slot.CountLabel.textFormat;
+                cntFmt.size = ClampInt((int)(slotSize * 0.24f), 13, 19);
+                slot.CountLabel.textFormat = cntFmt;
+                slot.CountLabel.SetXY(slotSize - slot.CountLabel.width - 4f, slotSize - slot.CountLabel.height - 2f);
+            }
+
+            float badgeSize = slotSize >= 72f ? 20f : (slotSize < 58f ? 16f : 18f);
+            if (slot.SelectedBadgeBg != null && !slot.SelectedBadgeBg.isDisposed)
+            {
+                slot.SelectedBadgeBg.SetXY(slotSize - badgeSize - 2f, 2f);
+                slot.SelectedBadgeBg.SetSize(badgeSize, badgeSize);
+                slot.SelectedBadgeBg.shape.DrawRoundRect(1.5f, SelectedBadgeBorderColor, SelectedBadgeFillColor, badgeSize * 0.5f, badgeSize * 0.5f, badgeSize * 0.5f, badgeSize * 0.5f);
+            }
+            if (slot.SelectedBadgeCheck != null && !slot.SelectedBadgeCheck.isDisposed)
+            {
+                TextFormat chkFmt = slot.SelectedBadgeCheck.textFormat;
+                chkFmt.size = badgeSize >= 20f ? 14 : 13;
+                slot.SelectedBadgeCheck.textFormat = chkFmt;
+                slot.SelectedBadgeCheck.SetXY(slotSize - badgeSize - 2f, 1f);
+                slot.SelectedBadgeCheck.SetSize(badgeSize, badgeSize);
+            }
+        }
+
+        private static BackSlotWidget CreateBackSlotWidget(float slotSize, NTexture arrowTexture)
+        {
+            GComponent root = new GComponent();
+            root.name = "cesium-pve-filter-back";
+            root.SetSize(slotSize, slotSize);
+            root.SetPivot(0.5f, 0.5f, false);
+            root.opaque = true;
+            root.touchable = false; // 初始全部态下不可点
+
+            GGraph bg = new GGraph();
+            bg.touchable = false;
+            bg.SetXY(0f, 0f);
+            bg.SetSize(slotSize, slotSize);
+            root.AddChild(bg);
+
+            float arrowDim = slotSize * 0.52f;
+            float arrowX = (slotSize - arrowDim) * 0.5f;
+            float arrowY = slotSize * 0.08f;
+
+            GLoader arrowIcon = null;
+            GTextField arrowFallback = null;
+            if (arrowTexture != null)
+            {
+                // 模组自有 NTexture 使用基础 GLoader，避免 UI.TextureLoader.FreeExternal 干预共享纹理
+                arrowIcon = new GLoader();
+                arrowIcon.SetXY(arrowX, arrowY);
+                arrowIcon.SetSize(arrowDim, arrowDim);
+                arrowIcon.fill = FillType.Scale;
+                arrowIcon.align = AlignType.Center;
+                arrowIcon.verticalAlign = VertAlignType.Middle;
+                arrowIcon.touchable = false;
+                arrowIcon.texture = arrowTexture;
+                root.AddChild(arrowIcon);
+            }
+            else
+            {
+                arrowFallback = new GTextField();
+                arrowFallback.SetXY(arrowX, arrowY);
+                arrowFallback.SetSize(arrowDim, arrowDim);
+                arrowFallback.singleLine = true;
+                arrowFallback.align = AlignType.Center;
+                arrowFallback.verticalAlign = VertAlignType.Middle;
+                arrowFallback.touchable = false;
+                TextFormat fbFmt = new TextFormat();
+                fbFmt.size = ClampInt((int)(slotSize * 0.44f), 22, 36);
+                fbFmt.bold = true;
+                fbFmt.color = Color.white;
+                fbFmt.outline = 1.8f;
+                fbFmt.outlineColor = DarkOutlineColor;
+                arrowFallback.textFormat = fbFmt;
+                arrowFallback.text = "↩";
+                root.AddChild(arrowFallback);
+            }
+
+            GTextField label = new GTextField();
+            label.touchable = false;
+            label.singleLine = true;
+            label.autoSize = AutoSizeType.None;
+            label.align = AlignType.Center;
+            label.verticalAlign = VertAlignType.Middle;
+            TextFormat lblFmt = new TextFormat();
+            lblFmt.size = ClampInt((int)(slotSize * 0.23f), 13, 18);
+            lblFmt.bold = true;
+            lblFmt.align = AlignType.Center;
+            lblFmt.color = Color.white;
+            lblFmt.outline = 1.8f;
+            lblFmt.outlineColor = DarkOutlineColor;
+            label.textFormat = lblFmt;
+            label.text = "返回";
+            float lblH = lblFmt.size + 6f;
+            label.SetXY(2f, slotSize - lblH - 3f);
+            label.SetSize(slotSize - 4f, lblH);
+            root.AddChild(label);
+
+            return new BackSlotWidget
+            {
+                Root = root,
+                Bg = bg,
+                ArrowIcon = arrowIcon,
+                ArrowFallback = arrowFallback,
+                Label = label
+            };
+        }
+
+        private static SpeciesSlotWidget CreateSpeciesSlotWidget(
+            MonsterFilterEngine.FilterSpeciesEntry entry,
+            float slotSize)
+        {
+            GComponent root = new GComponent();
+            root.name = "cesium-pve-filter-species-" + entry.HeroId;
+            root.SetSize(slotSize, slotSize);
+            root.SetPivot(0.5f, 0.5f, false);
+            root.opaque = true;
+            root.touchable = entry.HasSelectableCandidate;
+
+            GGraph bg = new GGraph();
+            bg.touchable = false;
+            bg.SetXY(0f, 0f);
+            bg.SetSize(slotSize, slotSize);
+            root.AddChild(bg);
+
+            // 固定 FillType.Scale 居中自适应，杜绝原版卡片 loader_Icon 为 None/ScaleNoBorder 时撑爆小槽位
+            float iconDim = slotSize - 10f;
+            GLoader icon = CreateGameTextureLoaderSafe();
+            icon.SetSize(iconDim, iconDim);
+            icon.SetPivot(0.5f, 0.5f, true);
+            icon.SetXY(slotSize * 0.5f, slotSize * 0.5f);
+            icon.touchable = false;
+            icon.fill = FillType.Scale;
+            icon.shrinkOnly = false;
+            icon.align = AlignType.Center;
+            icon.verticalAlign = VertAlignType.Middle;
+            if (!string.IsNullOrEmpty(entry.IconUrl))
+            {
+                icon.url = entry.IconUrl;
+            }
+            root.AddChild(icon);
+
+            // 若极少数怪物缺少头像 URL，回退显示怪物名称首字，避免纯空白灰框
+            GTextField fallbackInitial = null;
+            if (string.IsNullOrEmpty(entry.IconUrl))
+            {
+                fallbackInitial = new GTextField();
+                fallbackInitial.touchable = false;
+                fallbackInitial.singleLine = true;
+                fallbackInitial.autoSize = AutoSizeType.None;
+                fallbackInitial.align = AlignType.Center;
+                fallbackInitial.verticalAlign = VertAlignType.Middle;
+                TextFormat initFmt = new TextFormat();
+                initFmt.size = ClampInt((int)(slotSize * 0.42f), 20, 34);
+                initFmt.bold = true;
+                initFmt.align = AlignType.Center;
+                initFmt.color = Color.white;
+                initFmt.outline = 1.8f;
+                initFmt.outlineColor = DarkOutlineColor;
+                fallbackInitial.textFormat = initFmt;
+                fallbackInitial.text = !string.IsNullOrEmpty(entry.DisplayName) ? entry.DisplayName.Substring(0, 1) : "怪";
+                fallbackInitial.SetXY(2f, 2f);
+                fallbackInitial.SetSize(slotSize - 4f, slotSize - 4f);
+                root.AddChild(fallbackInitial);
+            }
+
+            GTextField countLabel = null;
+            if (entry.HasSelectableCandidate)
+            {
+                countLabel = new GTextField();
+                countLabel.touchable = false;
+                countLabel.singleLine = true;
+                countLabel.autoSize = AutoSizeType.Both;
+                countLabel.align = AlignType.Right;
+                countLabel.verticalAlign = VertAlignType.Bottom;
+                TextFormat cntFmt = new TextFormat();
+                cntFmt.size = ClampInt((int)(slotSize * 0.24f), 13, 19);
+                cntFmt.bold = true;
+                cntFmt.color = Color.white;
+                cntFmt.outline = 2f;
+                cntFmt.outlineColor = DarkOutlineColor;
+                countLabel.textFormat = cntFmt;
+                countLabel.text = "×" + entry.SelectableCount;
+                countLabel.SetXY(slotSize - countLabel.width - 4f, slotSize - countLabel.height - 2f);
+                root.AddChild(countLabel);
+            }
+
+            // 右上角已选指示小绿点（仅当该种类内有目标在 selectedButtons 中时显示）
+            float badgeSize = slotSize >= 72f ? 20f : (slotSize < 58f ? 16f : 18f);
+            GGraph badgeBg = new GGraph();
+            badgeBg.touchable = false;
+            badgeBg.SetXY(slotSize - badgeSize - 2f, 2f);
+            badgeBg.SetSize(badgeSize, badgeSize);
+            badgeBg.shape.DrawRoundRect(1.5f, SelectedBadgeBorderColor, SelectedBadgeFillColor, badgeSize * 0.5f, badgeSize * 0.5f, badgeSize * 0.5f, badgeSize * 0.5f);
+            badgeBg.visible = false;
+            root.AddChild(badgeBg);
+
+            GTextField badgeCheck = new GTextField();
+            badgeCheck.touchable = false;
+            badgeCheck.singleLine = true;
+            badgeCheck.autoSize = AutoSizeType.None;
+            badgeCheck.align = AlignType.Center;
+            badgeCheck.verticalAlign = VertAlignType.Middle;
+            TextFormat chkFmt = new TextFormat();
+            chkFmt.size = badgeSize >= 20f ? 14 : 13;
+            chkFmt.bold = true;
+            chkFmt.align = AlignType.Center;
+            chkFmt.color = Color.white;
+            badgeCheck.textFormat = chkFmt;
+            badgeCheck.text = "✓";
+            badgeCheck.SetXY(badgeBg.x, badgeBg.y - 1f);
+            badgeCheck.SetSize(badgeSize, badgeSize);
+            badgeCheck.visible = false;
+            root.AddChild(badgeCheck);
+
+            return new SpeciesSlotWidget
+            {
+                Entry = entry,
+                Root = root,
+                Bg = bg,
+                Icon = icon,
+                FallbackInitial = fallbackInitial,
+                CountLabel = countLabel,
+                SelectedBadgeBg = badgeBg,
+                SelectedBadgeCheck = badgeCheck
+            };
+        }
+
+        private static HoverTipWidget CreateHoverTipWidget()
+        {
+            GComponent root = new GComponent();
+            root.name = "cesium-pve-filter-tip";
+            root.opaque = false;
+            root.touchable = false;
+            root.visible = false;
+
+            GGraph bg = new GGraph();
+            bg.touchable = false;
+            root.AddChild(bg);
+
+            GTextField label = new GTextField();
+            label.touchable = false;
+            label.singleLine = true;
+            label.autoSize = AutoSizeType.Both;
+            label.align = AlignType.Center;
+            label.verticalAlign = VertAlignType.Middle;
+            TextFormat fmt = new TextFormat();
+            fmt.size = 18;
+            fmt.bold = true;
+            fmt.color = Color.white;
+            fmt.outline = 1.8f;
+            fmt.outlineColor = DarkOutlineColor;
+            label.textFormat = fmt;
+            root.AddChild(label);
+
+            return new HoverTipWidget
+            {
+                Root = root,
+                Bg = bg,
+                Label = label
+            };
+        }
+
+        private static void LayoutFilterBar(ActiveSession session)
+        {
+            if (session == null || session.FilterBar == null || session.FilterBar.Root == null || session.FilterBar.Root.isDisposed)
+                return;
+
+            FilterBarWidget bar = session.FilterBar;
+            float renderedW = bar.Root.width * bar.BarScale;
+            float renderedH = bar.Root.height * bar.BarScale;
+
+            float barX = session.BaseListX;
+            if (session.OverlayHost != null && barX + renderedW > session.OverlayHost.width - 12f)
+            {
+                barX = Math.Max(12f, session.OverlayHost.width - renderedW - 12f);
+            }
+
+            // 严格不压盖下方 list_Monster 上沿：优先留 6px 间距，空间紧凑时允许压低顶部下限也不向下遮挡怪物卡片
+            float maxNonOverlapY = Math.Max(8f, session.BaseListY - renderedH - 2f);
+            float idealY = session.BaseListY - renderedH - BarGapAboveList;
+            float barY = idealY >= MinBarTopY ? idealY : Math.Min(MinBarTopY, maxNonOverlapY);
+
+            // 若与可见 txt_Title 垂直重叠且标题下方到列表上方仍有空间，下移至标题下方且仍不压盖列表
+            GTextField titleField = session.View != null ? session.View.txt_Title : null;
+            if (titleField != null && !titleField.isDisposed && titleField.visible && titleField.width > 1f && titleField.height > 1f)
+            {
+                bool hOverlap = barX < titleField.x + titleField.width + 4f && barX + renderedW > titleField.x - 4f;
+                bool vOverlap = barY < titleField.y + titleField.height + 2f && barY + renderedH > titleField.y - 2f;
+                if (hOverlap && vOverlap)
+                {
+                    float belowTitleY = titleField.y + titleField.height + 4f;
+                    if (belowTitleY <= maxNonOverlapY)
+                    {
+                        barY = belowTitleY;
+                    }
+                }
+            }
+
+            bar.Root.SetXY(barX, barY);
+        }
+
         private void SyncLayoutIfResized(ActiveSession session)
         {
             if (session == null || session.NativeList == null || session.NativeList.isDisposed || session.View == null)
                 return;
 
             GList nl = session.NativeList;
+            bool overlayResized = session.OverlayHost != null && !session.OverlayHost.isDisposed
+                && (Math.Abs(session.OverlayHost.width - session.View.width) > ResizeEpsilon
+                    || Math.Abs(session.OverlayHost.height - session.View.height) > ResizeEpsilon);
+            bool listWidthChanged = Math.Abs(nl.width - session.BaseListWidth) > ResizeEpsilon;
             bool changed =
+                overlayResized ||
+                listWidthChanged ||
                 Math.Abs(nl.x - session.BaseListX) > ResizeEpsilon ||
                 Math.Abs(nl.y - session.BaseListY) > ResizeEpsilon ||
-                Math.Abs(nl.width - session.BaseListWidth) > ResizeEpsilon ||
                 Math.Abs(nl.height - session.BaseListHeight) > ResizeEpsilon;
 
             if (!changed)
@@ -987,197 +2091,23 @@ namespace PveSelectEnhanceMod
                 session.DisplayList.EnsureBoundsCorrect();
             }
 
-            if (!session.IsInOverview && session.BackWidget != null && session.BackWidget.Root != null && !session.BackWidget.Root.isDisposed)
+            if (listWidthChanged && session.FilterBar != null && session.FilterBar.Root != null && !session.FilterBar.Root.isDisposed)
             {
-                KillBackButtonTweensSafe(session.BackWidget);
-                Vector2 pos = ComputeBackButtonTopLeftPos(session);
-                session.BackWidget.Root.SetXY(pos.x, pos.y);
-                session.BackWidget.Root.SetScale(1f, 1f);
-                session.BackWidget.Root.alpha = 1f;
-                if (session.BackWidget.MonsterIcon != null && !session.BackWidget.MonsterIcon.isDisposed)
-                {
-                    session.BackWidget.MonsterIcon.SetScale(BackIconTargetScale, BackIconTargetScale);
-                    session.BackWidget.MonsterIcon.rotation = BackIconTargetRotation;
-                }
+                ComputeSlotMetrics(session.FilterBar.SpeciesSlots.Count, session.BaseListWidth, out float newSlotSize, out float newSlotGap);
+                session.FilterBar.SlotSize = newSlotSize;
+                session.FilterBar.SlotGap = newSlotGap;
+                ApplyFilterBarInternalLayout(session.FilterBar, session.BaseListWidth);
+                RefreshFilterBarVisuals(session);
             }
 
+            LayoutFilterBar(session);
+            ClearHoverState(session);
             UpdateNativeScrollArrows(session);
-        }
-
-        private void RenderOverview(bool restoreScroll)
-        {
-            if (_session == null || _session.DisplayList == null || _session.DisplayList.isDisposed)
-                return;
-
-            GList displayList = _session.DisplayList;
-            DetachAllChildrenWithoutDispose(displayList);
-            _session.CurrentCategoryHeroId = null;
-
-            if (_session.BackWidget != null && _session.BackWidget.Root != null && !_session.BackWidget.Root.isDisposed)
-            {
-                KillBackButtonTweensSafe(_session.BackWidget);
-                _session.BackWidget.Root.visible = false;
-            }
-
-            List<MonsterGroupingEngine.MonsterGroup> groups = _session.Plan.Groups;
-            for (int i = 0; i < groups.Count; i++)
-            {
-                MonsterGroupingEngine.MonsterGroup group = groups[i];
-                if (!group.IsMulti)
-                {
-                    if (_session.ButtonByOriginalIndex.TryGetValue(group.Members[0].OriginalIndex, out UIButton_MonsterItem singleBtn) &&
-                        singleBtn != null && !singleBtn.isDisposed)
-                    {
-                        displayList.AddChild(singleBtn);
-                    }
-                }
-                else if (_session.CategoryCards.TryGetValue(group.HeroId, out CategoryCardHandle handle) &&
-                         handle.Card != null && !handle.Card.isDisposed)
-                {
-                    displayList.AddChild(handle.Card);
-                }
-            }
-
-            RefreshCategorySelectionBadges(_session);
-            displayList.EnsureBoundsCorrect();
-
-            if (displayList.scrollPane != null)
-            {
-                float targetX = restoreScroll ? _session.SavedOverviewScrollX : 0f;
-                displayList.scrollPane.SetPosX(targetX, false);
-            }
-
-            UpdateNativeScrollArrows(_session);
-        }
-
-        private void EnterCategory(int heroId)
-        {
-            if (_session == null || _session.DisplayList == null || _session.DisplayList.isDisposed)
-                return;
-
-            try
-            {
-                MonsterGroupingEngine.MonsterGroup targetGroup = FindGroup(_session.Plan, heroId);
-                if (targetGroup == null || !targetGroup.IsMulti)
-                    return;
-
-                GList displayList = _session.DisplayList;
-                if (_session.IsInOverview && displayList.scrollPane != null)
-                {
-                    _session.SavedOverviewScrollX = displayList.scrollPane.posX;
-                }
-
-                DetachAllChildrenWithoutDispose(displayList);
-                _session.CurrentCategoryHeroId = heroId;
-
-                // 完全不改动 DisplayList 宽高、边距、对齐与原版滚动箭头，100% 保留原版居中与拖拽滚动体验
-                for (int i = 0; i < targetGroup.Members.Count; i++)
-                {
-                    int origIdx = targetGroup.Members[i].OriginalIndex;
-                    if (_session.ButtonByOriginalIndex.TryGetValue(origIdx, out UIButton_MonsterItem realBtn) &&
-                        realBtn != null && !realBtn.isDisposed)
-                    {
-                        displayList.AddChild(realBtn);
-                    }
-                }
-
-                displayList.EnsureBoundsCorrect();
-                if (displayList.scrollPane != null)
-                {
-                    displayList.scrollPane.SetPosX(0f, false);
-                }
-
-                UpdateNativeScrollArrows(_session);
-
-                // 返回按钮以 absolute 定位在选框左上外沿，并播放向左上旋转+缩放弹出过渡动画
-                if (_session.BackWidget != null && _session.BackWidget.Root != null && !_session.BackWidget.Root.isDisposed)
-                {
-                    UIButton_MonsterItem sampleBtn = _session.ButtonByOriginalIndex[targetGroup.Members[0].OriginalIndex];
-                    UpdateBackButtonMonsterIcon(_session.BackWidget, sampleBtn);
-                    Vector2 targetPos = ComputeBackButtonTopLeftPos(_session);
-                    PlayBackButtonEnterAnimationSafe(_session.BackWidget, targetPos.x, targetPos.y);
-                }
-            }
-            catch (Exception ex)
-            {
-                Log.Warn("展开怪物类别视图失败，已回退原版列表：" + ex.Message);
-                SafeRollbackSession();
-            }
-        }
-
-        private static Vector2 ComputeBackButtonTopLeftPos(ActiveSession session)
-        {
-            float widgetH = (session != null && session.BackWidget != null && session.BackWidget.Root != null)
-                ? session.BackWidget.Root.height
-                : 82f;
-            float x = session != null ? session.BaseListX : 348f;
-            // 在原选框左上外沿基础上往下移自身高度的 60%，让图标自然骑在选框左上角边缘、一眼可见
-            float baseTopY = session != null ? Math.Max(82f, session.BaseListY - widgetH - 4f) : 92f;
-            float y = baseTopY + widgetH * 0.60f;
-            return new Vector2(x, y);
-        }
-
-        [MethodImpl(MethodImplOptions.NoInlining)]
-        private static void KillBackButtonTweensSafe(BackButtonWidget widget)
-        {
-            if (widget == null)
-                return;
-
-            if (widget.Root != null && !widget.Root.isDisposed)
-            {
-                GTween.Kill(widget.Root, false);
-            }
-            if (widget.MonsterIcon != null && !widget.MonsterIcon.isDisposed)
-            {
-                GTween.Kill(widget.MonsterIcon, false);
-            }
-        }
-
-        [MethodImpl(MethodImplOptions.NoInlining)]
-        private static void PlayBackButtonEnterAnimationSafe(BackButtonWidget widget, float targetX, float targetY)
-        {
-            if (widget == null || widget.Root == null || widget.Root.isDisposed)
-                return;
-
-            KillBackButtonTweensSafe(widget);
-
-            GComponent root = widget.Root;
-            root.SetXY(targetX + 26f, targetY + 18f);
-            root.SetScale(0.52f, 0.52f);
-            root.alpha = 0f;
-            root.visible = true;
-
-            root.TweenMove(new Vector2(targetX, targetY), 0.24f).SetEase(EaseType.BackOut);
-            root.TweenScale(new Vector2(1f, 1f), 0.24f).SetEase(EaseType.BackOut);
-            root.TweenFade(1f, 0.16f).SetEase(EaseType.QuadOut);
-
-            if (widget.MonsterIcon != null && !widget.MonsterIcon.isDisposed)
-            {
-                widget.MonsterIcon.rotation = 18f;
-                widget.MonsterIcon.SetScale(0.30f, 0.30f);
-                widget.MonsterIcon.TweenRotate(BackIconTargetRotation, 0.28f).SetEase(EaseType.BackOut);
-                widget.MonsterIcon.TweenScale(new Vector2(BackIconTargetScale, BackIconTargetScale), 0.28f).SetEase(EaseType.BackOut);
-            }
-        }
-
-        private void ReturnToOverview()
-        {
-            if (_session == null)
-                return;
-
-            try
-            {
-                RenderOverview(restoreScroll: true);
-            }
-            catch (Exception ex)
-            {
-                Log.Warn("返回类别总览失败，已回退原版列表：" + ex.Message);
-                SafeRollbackSession();
-            }
         }
 
         private void SafeRollbackSession()
         {
+            _hadRollback = true;
             try
             {
                 CleanupSession(restoreOriginalToNativeList: true);
@@ -1186,65 +2116,6 @@ namespace PveSelectEnhanceMod
             catch (Exception ex)
             {
                 Log.Warn("回滚原版列表时发生异常：" + ex.Message);
-            }
-        }
-
-        private void RefreshActiveSessionTitleStyles()
-        {
-            if (_session == null)
-                return;
-
-            for (int i = 0; i < _session.Plan.Groups.Count; i++)
-            {
-                MonsterGroupingEngine.MonsterGroup group = _session.Plan.Groups[i];
-                if (!group.IsMulti) continue;
-
-                if (_session.CategoryCards.TryGetValue(group.HeroId, out CategoryCardHandle handle) &&
-                    handle.Card != null && !handle.Card.isDisposed)
-                {
-                    ApplyCategoryTitleStyle(handle, group.FormatCategoryTitle());
-                }
-            }
-        }
-
-        private void RefreshCategorySelectionBadges(ActiveSession session)
-        {
-            if (session == null || session.Window == null)
-                return;
-
-            HashSet<long> selectedIds = ReadSelectedPlayerIds(session.Window);
-
-            for (int i = 0; i < session.Plan.Groups.Count; i++)
-            {
-                MonsterGroupingEngine.MonsterGroup group = session.Plan.Groups[i];
-                if (!group.IsMulti)
-                    continue;
-
-                if (!session.CategoryCards.TryGetValue(group.HeroId, out CategoryCardHandle handle) ||
-                    handle.Card == null || handle.Card.isDisposed)
-                {
-                    continue;
-                }
-
-                UIButton_MonsterItem catCard = handle.Card;
-                int selectedCount = MonsterGroupingEngine.CountSelectedInGroup(group, selectedIds);
-                if (catCard.status != null)
-                {
-                    catCard.status.selectedIndex = selectedCount > 0 ? 1 : 0;
-                }
-
-                if (catCard.txt_Ordin != null)
-                {
-                    if (selectedCount > 0)
-                    {
-                        catCard.txt_Ordin.visible = true;
-                        catCard.txt_Ordin.text = "已选" + selectedCount;
-                    }
-                    else
-                    {
-                        catCard.txt_Ordin.visible = false;
-                    }
-                }
             }
         }
 
@@ -1264,7 +2135,11 @@ namespace PveSelectEnhanceMod
                 session.NativeList.visible = false;
             }
 
-            if (!hidden)
+            if (hidden)
+            {
+                ClearHoverState(session);
+            }
+            else
             {
                 UpdateNativeScrollArrows(session);
             }
@@ -1339,9 +2214,10 @@ namespace PveSelectEnhanceMod
                 DetachAllChildrenWithoutDispose(session.DisplayList);
             }
 
-            DisposeCategoryCards(session.CategoryCards);
-            DisposeBackWidgetSafe(session.BackWidget);
-            session.BackWidget = null;
+            DisposeFilterBarSafe(session.FilterBar);
+            session.FilterBar = null;
+            DisposeHoverTipSafe(session.HoverTip);
+            session.HoverTip = null;
 
             if (session.OverlayHost != null && !session.OverlayHost.isDisposed)
             {
@@ -1361,7 +2237,31 @@ namespace PveSelectEnhanceMod
                     if (nativeList.scrollPane != null)
                         nativeList.scrollPane.SetPosX(0f, false);
                     nativeList.visible = true;
-                    InvokeOnScrollItem(session.Window);
+                    if (!IsHiddenByController(session.View))
+                    {
+                        InvokeOnScrollItem(session.Window);
+                    }
+                    else if (session.View != null)
+                    {
+                        UIBattleMonster_Com_Arrow leftArrow = session.View.com_LeftArrow;
+                        UIBattleMonster_Com_Arrow rightArrow = session.View.com_RightArrow;
+                        bool leftOk = leftArrow != null && !leftArrow.isDisposed;
+                        bool rightOk = rightArrow != null && !rightArrow.isDisposed;
+                        // 若双箭头已由宿主 Hide 控制器的 GearDisplay(0)/GearDisplay2(8) 管控，恢复原版 _visible 状态
+                        // 可保证取消隐藏时箭头自动恢复且隐藏态不漏显；未受托管时则显式置 false 防残留
+                        Controller hideCtrl = session.View.Hide;
+                        bool leftManaged = !leftOk || IsManagedByHideGear(leftArrow, hideCtrl);
+                        bool rightManaged = !rightOk || IsManagedByHideGear(rightArrow, hideCtrl);
+                        if (leftManaged && rightManaged)
+                        {
+                            InvokeOnScrollItem(session.Window);
+                        }
+                        else
+                        {
+                            if (leftOk) leftArrow.visible = false;
+                            if (rightOk) rightArrow.visible = false;
+                        }
+                    }
                 }
                 else
                 {
@@ -1387,393 +2287,47 @@ namespace PveSelectEnhanceMod
             }
         }
 
-        private static void DisposeBackWidgetSafe(BackButtonWidget widget)
+        private static void DisposeFilterBarSafe(FilterBarWidget bar)
         {
-            if (widget == null)
+            if (bar == null)
                 return;
 
-            KillBackButtonTweensSafe(widget);
-
-            // 先显式解绑共享的 _backArrowTexture，防止 GLoader.Dispose() 误触发纹理释放
-            if (widget.ArrowIcon != null && !widget.ArrowIcon.isDisposed)
+            if (bar.BackSlot != null)
             {
-                widget.ArrowIcon.texture = null;
-            }
-
-            if (widget.Root != null && !widget.Root.isDisposed)
-            {
-                widget.Root.RemoveFromParent();
-                widget.Root.Dispose();
-            }
-        }
-
-        private CategoryCardHandle CreateCategoryCard(
-            MonsterGroupingEngine.MonsterGroup group,
-            UIButton_MonsterItem sampleBtn)
-        {
-            UIButton_MonsterItem card = CreateMonsterItemSafe();
-            if (card == null)
-                return null;
-
-            ConfigureSummaryCardChrome(card, sampleBtn);
-
-            // 方案 ②：左右对称扇形小队叠影（×2 双影，×3+ 三影），清晰露出多怪层次
-            ApplySymmetricFanIconStack(card, sampleBtn, group.Count);
-
-            // 从实机渲染后的 sampleBtn.txt_Name 采样原版字体、字号与 TMP SDF 描边参数，避免新实例默认值失真
-            GTextField styleSource = (sampleBtn != null && sampleBtn.txt_Name != null) ? sampleBtn.txt_Name : card.txt_Name;
-            if (card.txt_Name != null && sampleBtn != null && sampleBtn.txt_Name != null && sampleBtn.txt_Name.textFormat != null)
-            {
-                TextFormat copied = card.txt_Name.textFormat;
-                copied.CopyFrom(sampleBtn.txt_Name.textFormat);
-                card.txt_Name.textFormat = copied;
-            }
-            TitleStyleSnapshot nativeStyle = CaptureTitleStyle(styleSource, card.txt_Name);
-
-            // 放宽类别名文本框宽度并居中对齐，防止「怪物名 ×N」触发原版 Shrink 自动缩字；微调 Y 轴填补隐藏血量后的留白
-            GTextField customTitle = null;
-            if (card.txt_Name != null)
-            {
-                if (card.width > 16f)
+                KillGObjectTweensSafe(bar.BackSlot.Root);
+                // 先显式解绑共享 _backArrowTexture，防止 GLoader.Dispose() 误触发纹理释放
+                if (bar.BackSlot.ArrowIcon != null && !bar.BackSlot.ArrowIcon.isDisposed)
                 {
-                    card.txt_Name.x = 4f;
-                    card.txt_Name.width = card.width - 8f;
+                    bar.BackSlot.ArrowIcon.texture = null;
                 }
-                card.txt_Name.align = AlignType.Center;
-                if (card.txt_curLife != null && card.txt_curLife.y > 0f && card.txt_curLife.y < card.txt_Name.y)
+            }
+
+            for (int i = 0; i < bar.SpeciesSlots.Count; i++)
+            {
+                SpeciesSlotWidget slot = bar.SpeciesSlots[i];
+                if (slot != null)
                 {
-                    card.txt_Name.y = (card.txt_curLife.y + card.txt_Name.y) * 0.5f;
+                    KillGObjectTweensSafe(slot.Root);
                 }
-
-                // 独立干净的 GTextField 用于自定义描边/字色，彻底与原生 TMP 字体及 status 控制器隔离，对齐已实测锐利的「返回」字体管线
-                customTitle = new GTextField();
-                customTitle.name = "cesium-pve-category-title";
-                customTitle.touchable = false;
-                customTitle.singleLine = true;
-                customTitle.autoSize = AutoSizeType.Shrink;
-                customTitle.align = AlignType.Center;
-                customTitle.verticalAlign = VertAlignType.Middle;
-                customTitle.SetXY(card.txt_Name.x, card.txt_Name.y);
-                customTitle.SetSize(card.txt_Name.width, Math.Max(card.txt_Name.height, nativeStyle.Size + 14f));
-                customTitle.visible = false;
-
-                int nameIdx = card.GetChildIndex(card.txt_Name);
-                if (nameIdx >= 0)
-                    card.AddChildAt(customTitle, nameIdx + 1);
-                else
-                    card.AddChild(customTitle);
             }
+            bar.SpeciesSlots.Clear();
 
-            if (card.txt_Ordin != null)
-                card.txt_Ordin.visible = false;
-
-            card.data = null;
-            var handle = new CategoryCardHandle
+            if (bar.Root != null && !bar.Root.isDisposed)
             {
-                Card = card,
-                CustomTitleField = customTitle,
-                NativeTitleStyle = nativeStyle
-            };
-            ApplyCategoryTitleStyle(handle, group.FormatCategoryTitle());
-            return handle;
+                bar.Root.RemoveFromParent();
+                bar.Root.Dispose();
+            }
         }
 
-        private static void ApplySymmetricFanIconStack(
-            UIButton_MonsterItem card,
-            UIButton_MonsterItem sampleBtn,
-            int monsterCount)
+        private static void DisposeHoverTipSafe(HoverTipWidget tip)
         {
-            if (card == null || card.loader_Icon == null || sampleBtn == null || sampleBtn.loader_Icon == null)
+            if (tip == null)
                 return;
 
-            GLoader mainIcon = card.loader_Icon;
-            string iconUrl = sampleBtn.loader_Icon.url;
-            mainIcon.url = iconUrl;
-
-            float baseW = mainIcon.width > 1f ? mainIcon.width : 64f;
-            float baseH = mainIcon.height > 1f ? mainIcon.height : 64f;
-            float cx = mainIcon.x + baseW * (0.5f - (mainIcon.pivotAsAnchor ? mainIcon.pivotX : 0f));
-            float cy = mainIcon.y + baseH * (0.5f - (mainIcon.pivotAsAnchor ? mainIcon.pivotY : 0f));
-
-            mainIcon.SetPivot(0.5f, 0.5f, true);
-            int insertIdx = card.GetChildIndex(mainIcon);
-            if (insertIdx < 0) insertIdx = 0;
-
-            if (monsterCount == 2)
+            if (tip.Root != null && !tip.Root.isDisposed)
             {
-                GLoader rightShadow = CreateClonedIconLoader(mainIcon, iconUrl, baseW, baseH);
-                rightShadow.SetXY(cx + baseW * 0.24f, cy - baseH * 0.06f);
-                rightShadow.SetScale(0.82f, 0.82f);
-                rightShadow.rotation = 10f;
-                rightShadow.alpha = 0.62f;
-                card.AddChildAt(rightShadow, insertIdx);
-
-                mainIcon.SetXY(cx - baseW * 0.10f, cy + baseH * 0.04f);
-                mainIcon.SetScale(0.92f, 0.92f);
-                mainIcon.rotation = -5f;
-                mainIcon.alpha = 1f;
-            }
-            else
-            {
-                GLoader leftShadow = CreateClonedIconLoader(mainIcon, iconUrl, baseW, baseH);
-                leftShadow.SetXY(cx - baseW * 0.26f, cy - baseH * 0.06f);
-                leftShadow.SetScale(0.78f, 0.78f);
-                leftShadow.rotation = -12f;
-                leftShadow.alpha = 0.54f;
-                card.AddChildAt(leftShadow, insertIdx);
-
-                GLoader rightShadow = CreateClonedIconLoader(mainIcon, iconUrl, baseW, baseH);
-                rightShadow.SetXY(cx + baseW * 0.26f, cy - baseH * 0.06f);
-                rightShadow.SetScale(0.78f, 0.78f);
-                rightShadow.rotation = 12f;
-                rightShadow.alpha = 0.54f;
-                card.AddChildAt(rightShadow, insertIdx + 1);
-
-                mainIcon.SetXY(cx, cy + baseH * 0.05f);
-                mainIcon.SetScale(0.92f, 0.92f);
-                mainIcon.rotation = 0f;
-                mainIcon.alpha = 1f;
-            }
-        }
-
-        private static GLoader CreateClonedIconLoader(GLoader source, string url, float width, float height)
-        {
-            // 必须通过游戏自定义 UI.TextureLoader 创建，才能正常加载 Addressables 怪物立绘
-            GLoader clone = CreateGameTextureLoaderSafe();
-            clone.SetSize(width, height);
-            clone.SetPivot(0.5f, 0.5f, true);
-            clone.fill = source.fill;
-            clone.align = source.align;
-            clone.verticalAlign = source.verticalAlign;
-            clone.touchable = false;
-            clone.url = url;
-            return clone;
-        }
-
-        /// <summary>
-        /// 独立绝对定位在选框左上外沿的紧凑横向「返回」控件（绝不占怪物列表宽度、零遮挡）：
-        /// - 左侧 0.64× 左倾 15° 当前类别怪物头像（UI.TextureLoader）；
-        /// - 紧贴小怪左下角的大号白色弧形返回箭头 Icon；
-        /// - 紧挨箭头右侧、已验证锐利的白色「返回」字样（FairyGUI 默认字体 + 2f 深色描边）。
-        /// </summary>
-        private static BackButtonWidget CreateBackButtonWidget(
-            UIButton_MonsterItem sampleBtn,
-            NTexture arrowTexture)
-        {
-            const float widgetH = 82f;
-            float widgetW = 164f;
-
-            GComponent root = new GComponent();
-            root.name = "cesium-pve-select-back-btn";
-            root.SetSize(widgetW, widgetH);
-            root.SetPivot(0.5f, 0.5f, false); // 以中心为缩放支点，保持 (x, y) 仍为左上角坐标
-            root.opaque = true; // 无可见底框，整个透明区域可点
-            root.touchable = true;
-            root.visible = false;
-
-            // 左侧 0.64× 左倾 15° 小怪头像（高度适配 82px 紧凑导航条）
-            const float iconBaseDim = 96f;
-            GLoader monsterIcon = CreateGameTextureLoaderSafe();
-            monsterIcon.SetSize(iconBaseDim, iconBaseDim);
-            monsterIcon.SetPivot(0.5f, 0.5f, true);
-            monsterIcon.SetScale(BackIconTargetScale, BackIconTargetScale);
-            monsterIcon.rotation = BackIconTargetRotation;
-            monsterIcon.SetXY(46f, 32f);
-            monsterIcon.touchable = false;
-            if (sampleBtn != null && sampleBtn.loader_Icon != null)
-            {
-                monsterIcon.fill = sampleBtn.loader_Icon.fill;
-                monsterIcon.align = sampleBtn.loader_Icon.align;
-                monsterIcon.verticalAlign = sampleBtn.loader_Icon.verticalAlign;
-            }
-            else
-            {
-                monsterIcon.fill = FillType.Scale;
-                monsterIcon.align = AlignType.Center;
-                monsterIcon.verticalAlign = VertAlignType.Middle;
-            }
-            root.AddChild(monsterIcon);
-
-            // 放大后的白色弧形返回箭头紧贴 0.64× 小怪左下角
-            const float arrowSize = 58f;
-            const float arrowX = 6f;
-            const float arrowY = 22f;
-
-            GTextField srcName = sampleBtn != null ? sampleBtn.txt_Name : null;
-            TextFormat srcFmt = srcName != null ? srcName.textFormat : null;
-            Color darkOutline = new Color(0.06f, 0.09f, 0.18f, 0.95f);
-
-            GLoader arrowIcon = null;
-            GTextField arrowFallback = null;
-            if (arrowTexture != null)
-            {
-                // 模组自有 NTexture 故意使用基础 GLoader，避免 UI.TextureLoader.FreeExternal 干预模组共享纹理
-                arrowIcon = new GLoader();
-                arrowIcon.SetXY(arrowX, arrowY);
-                arrowIcon.SetSize(arrowSize, arrowSize);
-                arrowIcon.fill = FillType.Scale;
-                arrowIcon.align = AlignType.Center;
-                arrowIcon.verticalAlign = VertAlignType.Middle;
-                arrowIcon.touchable = false;
-                arrowIcon.texture = arrowTexture;
-                root.AddChild(arrowIcon);
-            }
-            else
-            {
-                arrowFallback = new GTextField();
-                arrowFallback.SetXY(arrowX, arrowY);
-                arrowFallback.SetSize(arrowSize, arrowSize);
-                arrowFallback.singleLine = true;
-                arrowFallback.align = AlignType.Center;
-                arrowFallback.verticalAlign = VertAlignType.Middle;
-                arrowFallback.touchable = false;
-                TextFormat fbFmt = new TextFormat();
-                fbFmt.size = 36;
-                fbFmt.bold = true;
-                fbFmt.color = Color.white;
-                fbFmt.outline = 2f;
-                fbFmt.outlineColor = darkOutline;
-                arrowFallback.textFormat = fbFmt;
-                arrowFallback.text = "↩";
-                root.AddChild(arrowFallback);
-            }
-
-            // 「返回」标签保持实测清晰的 FairyGUI 默认字体 + 2f 深色描边样式
-            GTextField label = new GTextField();
-            label.touchable = false;
-            label.singleLine = true;
-            label.autoSize = AutoSizeType.Both;
-            label.align = AlignType.Left;
-            label.verticalAlign = VertAlignType.Middle;
-
-            TextFormat lblFmt = new TextFormat();
-            lblFmt.size = (srcFmt != null && srcFmt.size > 0) ? ClampInt(srcFmt.size, 28, 36) : 32;
-            lblFmt.bold = true;
-            lblFmt.color = Color.white;
-            lblFmt.outline = 2f;
-            lblFmt.outlineColor = darkOutline;
-            label.textFormat = lblFmt;
-            label.text = "返回";
-
-            float labelX = arrowX + arrowSize + 4f;
-            float labelY = arrowY + Math.Max(0f, (arrowSize - label.height) * 0.54f);
-            label.SetXY(labelX, labelY);
-            root.AddChild(label);
-
-            float neededW = labelX + label.width + 10f;
-            if (neededW > widgetW)
-            {
-                widgetW = neededW;
-                root.SetSize(widgetW, widgetH);
-            }
-
-            return new BackButtonWidget
-            {
-                Root = root,
-                MonsterIcon = monsterIcon,
-                ArrowIcon = arrowIcon,
-                ArrowFallbackText = arrowFallback,
-                ReturnLabel = label
-            };
-        }
-
-        private static void UpdateBackButtonMonsterIcon(BackButtonWidget widget, UIButton_MonsterItem sampleBtn)
-        {
-            if (widget == null || widget.MonsterIcon == null || sampleBtn == null || sampleBtn.loader_Icon == null)
-                return;
-
-            widget.MonsterIcon.url = sampleBtn.loader_Icon.url;
-        }
-
-        private static TitleStyleSnapshot CaptureTitleStyle(GTextField styleSource, GTextField templateField)
-        {
-            var snap = new TitleStyleSnapshot();
-            GTextField src = styleSource ?? templateField;
-            if (src == null)
-                return snap;
-
-            snap.Color = src.color;
-            snap.Stroke = src.stroke;
-            snap.StrokeColor = src.strokeColor;
-
-            TextFormat tf = src.textFormat;
-            if (tf != null)
-            {
-                snap.NativeFormat = new TextFormat();
-                snap.NativeFormat.CopyFrom(tf);
-                snap.Size = tf.size > 0 ? tf.size : 32;
-            }
-            else
-            {
-                snap.Size = 32;
-            }
-
-            string tplText = (templateField != null ? templateField.text : src.text) ?? string.Empty;
-            snap.UsesNameTemplate = tplText.IndexOf("{name}", StringComparison.Ordinal) >= 0;
-            return snap;
-        }
-
-        private void ApplyCategoryTitleStyle(CategoryCardHandle handle, string plainText)
-        {
-            if (handle == null || handle.Card == null || handle.Card.isDisposed || handle.NativeTitleStyle == null)
-                return;
-
-            GTextField nativeField = handle.Card.txt_Name;
-            GTextField customField = handle.CustomTitleField;
-            TitleStyleSnapshot nativeStyle = handle.NativeTitleStyle;
-
-            if ((_cfg.HasCustomStrokeColor || _cfg.HasCustomNameColor) && customField != null && !customField.isDisposed)
-            {
-                // 对齐已实测清晰锐利的「返回」文案样式（全新 GTextField + FairyGUI 默认字体 + 2f 清晰像素描边）
-                Color targetTextColor = _cfg.HasCustomNameColor
-                    ? new Color(_cfg.NameColorR / 255f, _cfg.NameColorG / 255f, _cfg.NameColorB / 255f, 1f)
-                    : Color.white;
-                Color targetOutlineColor = _cfg.HasCustomStrokeColor
-                    ? new Color(_cfg.StrokeColorR / 255f, _cfg.StrokeColorG / 255f, _cfg.StrokeColorB / 255f, 1f)
-                    : new Color(0.06f, 0.09f, 0.18f, 0.95f);
-
-                TextFormat customFmt = new TextFormat();
-                customFmt.size = nativeStyle.Size > 0 ? nativeStyle.Size : 32;
-                customFmt.bold = true;
-                customFmt.align = AlignType.Center;
-                customFmt.color = targetTextColor;
-                customFmt.outline = 2f;
-                customFmt.outlineColor = targetOutlineColor;
-                customField.textFormat = customFmt;
-                customField.text = plainText;
-                customField.visible = true;
-
-                if (nativeField != null && !nativeField.isDisposed)
-                    nativeField.visible = false;
-                return;
-            }
-
-            if (customField != null && !customField.isDisposed)
-                customField.visible = false;
-
-            if (nativeField == null || nativeField.isDisposed)
-                return;
-
-            nativeField.visible = true;
-            if (nativeStyle.NativeFormat != null)
-            {
-                TextFormat restored = new TextFormat();
-                restored.CopyFrom(nativeStyle.NativeFormat);
-                restored.align = AlignType.Center;
-                nativeField.textFormat = restored;
-                nativeField.color = nativeStyle.Color;
-                nativeField.stroke = nativeStyle.Stroke;
-                nativeField.strokeColor = nativeStyle.StrokeColor;
-            }
-
-            if (nativeStyle.UsesNameTemplate)
-            {
-                nativeField.SetVar("name", plainText);
-                nativeField.FlushVars();
-            }
-            else
-            {
-                nativeField.text = plainText;
+                tip.Root.RemoveFromParent();
+                tip.Root.Dispose();
             }
         }
 
@@ -1850,42 +2404,6 @@ namespace PveSelectEnhanceMod
             return cloned;
         }
 
-        private static void ConfigureSummaryCardChrome(UIButton_MonsterItem card, UIButton_MonsterItem sampleBtn)
-        {
-            if (card.status != null) card.status.selectedIndex = 0;
-            if (card.showCounter != null) card.showCounter.selectedIndex = 0;
-            if (card.omit != null) card.omit.selectedIndex = 0;
-
-            if (sampleBtn != null)
-            {
-                if (card.loader_Icon != null && sampleBtn.loader_Icon != null)
-                    card.loader_Icon.url = sampleBtn.loader_Icon.url;
-                if (card.monsterType != null && sampleBtn.monsterType != null)
-                    card.monsterType.selectedIndex = sampleBtn.monsterType.selectedIndex;
-            }
-
-            if (card.attr != null) card.attr.visible = false;
-            if (card.txt_curLife != null) card.txt_curLife.visible = false;
-            if (card.txt_maxLife != null) card.txt_maxLife.visible = false;
-            if (card.com_AtkIcon != null) card.com_AtkIcon.visible = false;
-            if (card.txt_ATK != null) card.txt_ATK.visible = false;
-            if (card.com_DefIcon != null) card.com_DefIcon.visible = false;
-            if (card.txt_DEF != null) card.txt_DEF.visible = false;
-            if (card.com_Counter != null) card.com_Counter.visible = false;
-
-            if (card.list_buff != null)
-            {
-                card.list_buff.numItems = 0;
-                card.list_buff.visible = false;
-            }
-
-            if (card.btn_showBuff != null)
-            {
-                card.btn_showBuff.visible = false;
-                card.btn_showBuff.touchable = false;
-            }
-        }
-
         private static string ResolveDisplayName(int heroId, CharacterType characterType, UIButton_MonsterItem btn)
         {
             string name = CharacterHandle.GetCharacterName(heroId, characterType);
@@ -1898,18 +2416,19 @@ namespace PveSelectEnhanceMod
             return "怪物 #" + heroId;
         }
 
-        private static MonsterGroupingEngine.MonsterGroup FindGroup(MonsterGroupingEngine.GroupingPlan plan, int heroId)
+        private static string ResolveMonsterIconUrl(BattlePlayerData targetData, UIButton_MonsterItem btn)
         {
-            if (plan == null || plan.Groups == null)
-                return null;
+            if (btn != null && btn.loader_Icon != null && !string.IsNullOrEmpty(btn.loader_Icon.url))
+                return btn.loader_Icon.url;
 
-            for (int i = 0; i < plan.Groups.Count; i++)
+            if (targetData != null && targetData.player != null && targetData.player.standingPainting != null)
             {
-                if (plan.Groups[i].HeroId == heroId && plan.Groups[i].IsGroupable)
-                    return plan.Groups[i];
+                string photo = targetData.player.standingPainting.ProfilePhoto;
+                if (!string.IsNullOrEmpty(photo))
+                    return photo;
             }
 
-            return null;
+            return string.Empty;
         }
 
         private static void DetachAllChildrenWithoutDispose(GList list)
@@ -1938,23 +2457,6 @@ namespace PveSelectEnhanceMod
             }
         }
 
-        private static void DisposeCategoryCards(Dictionary<int, CategoryCardHandle> cards)
-        {
-            if (cards == null)
-                return;
-
-            foreach (KeyValuePair<int, CategoryCardHandle> kv in cards)
-            {
-                UIButton_MonsterItem card = kv.Value != null ? kv.Value.Card : null;
-                if (card != null && !card.isDisposed)
-                {
-                    card.RemoveFromParent();
-                    card.Dispose();
-                }
-            }
-            cards.Clear();
-        }
-
         private HashSet<long> ReadSelectedPlayerIds(BattleSelectMonsterWindow window)
         {
             _selectedIdsScratch.Clear();
@@ -1978,12 +2480,56 @@ namespace PveSelectEnhanceMod
             return _selectedIdsScratch;
         }
 
+        private static bool IsManagedByHideGear(GObject obj, Controller hideCtrl)
+        {
+            if (obj == null || obj.isDisposed || hideCtrl == null || MethodCheckGearController == null)
+                return false;
+
+            object r0 = MethodCheckGearController.Invoke(obj, new object[] { 0, hideCtrl });
+            if (r0 is bool && (bool)r0)
+                return true;
+
+            object r8 = MethodCheckGearController.Invoke(obj, new object[] { 8, hideCtrl });
+            return r8 is bool && (bool)r8;
+        }
+
         private static void InvokeOnScrollItem(BattleSelectMonsterWindow window)
         {
             if (window == null || window.isDisposed || MethodOnScrollItem == null)
                 return;
 
             MethodOnScrollItem.Invoke(window, null);
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void KillGObjectTweensSafe(GObject obj)
+        {
+            if (obj != null && !obj.isDisposed)
+            {
+                GTween.Kill(obj, false);
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void TweenSlotScaleSafe(GObject obj, float targetScale)
+        {
+            if (obj == null || obj.isDisposed)
+                return;
+
+            GTween.Kill(obj, false);
+            obj.TweenScale(new Vector2(targetScale, targetScale), 0.12f).SetEase(EaseType.QuadOut);
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static bool IsCharacterAliveAndVisibleSafe(Core.Unit.Character ch)
+        {
+            if (ch == null)
+                return false;
+
+            if (ch.characterAnimator != null && ch.characterAnimator.IsHide())
+                return false;
+
+            return true;
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
@@ -2021,7 +2567,6 @@ namespace PveSelectEnhanceMod
             if (tex == null)
                 return;
 
-            // AssetGateway.CreateNTexture 默认 DestroyMethod.None，先保存底层句柄再释放 FairyGUI 引用并显式 Destroy 防止显存泄漏
             Texture nativeTex = tex.nativeTexture;
             Texture alphaTex = tex.alphaTexture;
             tex.Dispose();
@@ -2037,15 +2582,57 @@ namespace PveSelectEnhanceMod
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
-        private static UIButton_MonsterItem CreateMonsterItemSafe()
-        {
-            return UIButton_MonsterItem.CreateInstance();
-        }
-
-        [MethodImpl(MethodImplOptions.NoInlining)]
         private static UIBattleSelectMonsterWindow CreateSelectWindowDonorSafe()
         {
             return UIBattleSelectMonsterWindow.CreateInstance();
+        }
+
+        private bool TryCheckAppFocused()
+        {
+            if (_focusProbeUnsupported)
+                return true;
+
+            try
+            {
+                return ReadAppFocusedSafe();
+            }
+            catch
+            {
+                _focusProbeUnsupported = true;
+                return true;
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static bool ReadAppFocusedSafe()
+        {
+            return Application.isFocused;
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static bool IsTouchScreenSafe()
+        {
+            return Stage.touchScreen;
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static bool IsAllowedFilterBattleScope()
+        {
+            if (!SimpleSingletonProvider<GameLogicManager>.hasInstance)
+                return false;
+
+            GameLogicManager glm = SimpleSingletonProvider<GameLogicManager>.inst;
+            if (glm == null || glm.room == null)
+                return false;
+
+            if (glm.room.roomController == null || glm.room.roomController.roomStateType != RoomStateType.RUNNING)
+                return false;
+
+            RoomInfo curRoom = glm.room.curRoomInfo;
+            if (curRoom == null || !MonsterOrderTracker.IsAllowedPveMapMode(curRoom.MapType))
+                return false;
+
+            return UIHelper.GetGameModeInfoConfigure(curRoom.MapType) != null && curRoom.IsPVE();
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
@@ -2094,6 +2681,15 @@ namespace PveSelectEnhanceMod
 
             GameLogicManager gm = SimpleSingletonProvider<GameLogicManager>.inst;
             return gm != null ? gm.battle : null;
+        }
+
+        private static RoomInfo TryGetCurrentRoomInfo()
+        {
+            if (!SimpleSingletonProvider<GameLogicManager>.hasInstance)
+                return null;
+
+            GameLogicManager gm = SimpleSingletonProvider<GameLogicManager>.inst;
+            return gm != null && gm.room != null ? gm.room.curRoomInfo : null;
         }
     }
 }

@@ -1,67 +1,123 @@
 ﻿# PveSelectEnhanceMod 关键纯逻辑回归用例（由 scripts/test-logic.ps1 自动加载）
 
-$engineType = $asm.GetType("PveSelectEnhanceMod.MonsterGroupingEngine")
-$descType = $asm.GetType("PveSelectEnhanceMod.MonsterGroupingEngine+MonsterItemDescriptor")
-$listType = [System.Collections.Generic.List``1].MakeGenericType($descType)
-$buildPlan = $engineType.GetMethod("BuildPlan")
+$filterType = $asm.GetType("PveSelectEnhanceMod.MonsterFilterEngine")
+$targetDescType = $asm.GetType("PveSelectEnhanceMod.MonsterFilterEngine+MonsterTargetDescriptor")
+$mapInfoType = $asm.GetType("PveSelectEnhanceMod.MonsterFilterEngine+MapMonsterSpeciesInfo")
+$slotStateEnum = $asm.GetType("PveSelectEnhanceMod.FilterSlotVisualState")
+$targetListType = [System.Collections.Generic.List``1].MakeGenericType($targetDescType)
+$mapListType = [System.Collections.Generic.List``1].MakeGenericType($mapInfoType)
 
-function New-MonsterDesc($idx, $entityId, $heroId, $name, $isGroupable) {
-    return [Activator]::CreateInstance($descType, @([int]$idx, [long]$entityId, [int]$heroId, [string]$name, [bool]$isGroupable))
+$buildFilterPlan = $filterType.GetMethod("BuildPlan")
+$resolveNextFilter = $filterType.GetMethod("ResolveNextFilterHeroId")
+$shouldClearOnBoard = $filterType.GetMethod("ShouldClearFilterOnBoardClick")
+$resolveSlotVisual = $filterType.GetMethod("ResolveSlotVisualState")
+$countSelectedInSpecies = $filterType.GetMethod("CountSelectedInSpecies")
+
+function New-TargetDesc($origIdx, $entityId, $heroId, $name, $iconUrl, $isMonster, $aw, $spawnSeq, $mi) {
+    return [Activator]::CreateInstance($targetDescType, @([int]$origIdx, [long]$entityId, [int]$heroId, [string]$name, [string]$iconUrl, [bool]$isMonster, [int]$aw, [int]$spawnSeq, [int]$mi))
 }
 
-# 1) 混合列表：2 名同 HeroId 友方 + 3 只史莱姆 + 1 Boss（阈值 5）-> 友方不合并，史莱姆合并
-$l1 = [Activator]::CreateInstance($listType)
-$l1.Add((New-MonsterDesc 0 101 1001 "友方A" $false))
-$l1.Add((New-MonsterDesc 1 102 1001 "友方A" $false))
-$l1.Add((New-MonsterDesc 2 201 9001 "史莱姆" $true))
-$l1.Add((New-MonsterDesc 3 202 9001 "史莱姆" $true))
-$l1.Add((New-MonsterDesc 4 203 9001 "史莱姆" $true))
-$l1.Add((New-MonsterDesc 5 301 9999 "Boss" $true))
-$p1 = $buildPlan.Invoke($null, @($l1, [int]5))
-$ok1 = $p1.ShouldGroup -and ($p1.Groups.Count -eq 4) -and (-not $p1.Groups[0].IsMulti) -and (-not $p1.Groups[1].IsMulti) -and $p1.Groups[2].IsMulti -and ($p1.Groups[2].Count -eq 3)
-Assert-True $ok1 "混合列表：友方同角色永不合并，多只同名怪物正确折叠"
+function New-MapMonster($entityId, $heroId, $name, $iconUrl, $aw, $spawnSeq, $mi) {
+    return [Activator]::CreateInstance($mapInfoType, @([long]$entityId, [int]$heroId, [string]$name, [string]$iconUrl, [int]$aw, [int]$spawnSeq, [int]$mi))
+}
 
-# 2) 仅 2 名同 HeroId 友方 + 1 Boss（阈值 1）-> 无多怪组，不折叠
-$l2 = [Activator]::CreateInstance($listType)
-$l2.Add((New-MonsterDesc 0 101 1001 "友方A" $false))
-$l2.Add((New-MonsterDesc 1 102 1001 "友方A" $false))
-$l2.Add((New-MonsterDesc 2 301 9999 "Boss" $true))
-$p2 = $buildPlan.Invoke($null, @($l2, [int]1))
-Assert-True (-not $p2.ShouldGroup) "仅同 HeroId 友方 + 单 Boss 时不误触发折叠"
+# 1) 候选数量为 0 或 1 时不展示类别选择列表（即使地图上有多类存活怪）
+$mapMany = [Activator]::CreateInstance($mapListType)
+$mapMany.Add((New-MapMonster 201 9001 "罪恶茶壶" "ui://m1" 10 1 1))
+$mapMany.Add((New-MapMonster 301 9999 "典狱长" "ui://boss" 60 2 1))
 
-# 3) 阈值边界（4 只怪：阈值 5 不折叠、阈值 4 折叠、阈值 <=0 静默保底为 1）
-$l3 = [Activator]::CreateInstance($listType)
-$l3.Add((New-MonsterDesc 0 201 9001 "史莱姆" $true))
-$l3.Add((New-MonsterDesc 1 202 9001 "史莱姆" $true))
-$l3.Add((New-MonsterDesc 2 203 9001 "史莱姆" $true))
-$l3.Add((New-MonsterDesc 3 301 9999 "Boss" $true))
-$p3a = $buildPlan.Invoke($null, @($l3, [int]5))
-$p3b = $buildPlan.Invoke($null, @($l3, [int]4))
-$p3c = $buildPlan.Invoke($null, @($l3, [int]-3))
-Assert-True ((-not $p3a.ShouldGroup) -and $p3b.ShouldGroup -and $p3c.ShouldGroup) "阈值边界与非法阈值(<=0)静默保底为 1"
+$emptyTargets = [Activator]::CreateInstance($targetListType)
+$plan0 = $buildFilterPlan.Invoke($null, @($emptyTargets, $mapMany))
 
-# 4) 单一怪种（4 只同种怪，阈值 1）-> 折叠无意义，保持原版平铺
-$l4 = [Activator]::CreateInstance($listType)
-$l4.Add((New-MonsterDesc 0 201 9001 "史莱姆" $true))
-$l4.Add((New-MonsterDesc 1 202 9001 "史莱姆" $true))
-$l4.Add((New-MonsterDesc 2 203 9001 "史莱姆" $true))
-$l4.Add((New-MonsterDesc 3 204 9001 "史莱姆" $true))
-$p4 = $buildPlan.Invoke($null, @($l4, [int]1))
-Assert-True (-not $p4.ShouldGroup) "单一怪种列表不无意义折叠"
+$singleTarget = [Activator]::CreateInstance($targetListType)
+$singleTarget.Add((New-TargetDesc 0 201 9001 "罪恶茶壶" "ui://m1" $true 10 1 1))
+$plan1 = $buildFilterPlan.Invoke($null, @($singleTarget, $mapMany))
+Assert-True ((-not $plan0.ShouldActivate) -and (-not $plan1.ShouldActivate)) "MonsterFilterEngine：候选列表为 0 或 1 时不激活类别选择列表"
 
-# 5) GroupConfig.TryParseHex6 合法/非法颜色解析
-$cfgType = $asm.GetType("PveSelectEnhanceMod.GroupConfig")
-$parseHex = $cfgType.GetMethod("TryParseHex6")
-$aValid = [object[]]@("#be185d", $null, [byte]0, [byte]0, [byte]0)
-$rValid = $parseHex.Invoke($null, $aValid)
-$aBare = [object[]]@("39c5bb", $null, [byte]0, [byte]0, [byte]0)
-$rBare = $parseHex.Invoke($null, $aBare)
-$aBad1 = [object[]]@("", $null, [byte]0, [byte]0, [byte]0)
-$rBad1 = $parseHex.Invoke($null, $aBad1)
-$aBad2 = [object[]]@("#GGGGGG", $null, [byte]0, [byte]0, [byte]0)
-$rBad2 = $parseHex.Invoke($null, $aBad2)
-$hexOk = $rValid -and ($aValid[1] -eq "#BE185D") -and ($aValid[2] -eq 190) -and $rBare -and ($aBare[1] -eq "#39C5BB") -and (-not $rBad1) -and (-not $rBad2)
-Assert-True $hexOk "GroupConfig.TryParseHex6 规范化与非法值安全降级"
+# 2) 纯非怪物候选、或选框内虽有多只怪但仅单一可选怪种（即使地图另有其他怪种），均不激活筛选条
+$heroOnly = [Activator]::CreateInstance($targetListType)
+$heroOnly.Add((New-TargetDesc 0 101 1001 "玩家A" "ui://p1" $false 0 1 0))
+$heroOnly.Add((New-TargetDesc 1 102 1001 "玩家B" "ui://p2" $false 0 2 0))
+$planHeroOnly = $buildFilterPlan.Invoke($null, @($heroOnly, $mapMany))
+
+$sameSpeciesTwo = [Activator]::CreateInstance($targetListType)
+$sameSpeciesTwo.Add((New-TargetDesc 0 201 9001 "罪恶茶壶" "ui://m1" $true 10 1 1))
+$sameSpeciesTwo.Add((New-TargetDesc 1 202 9001 "罪恶茶壶" "ui://m1" $true 10 2 2))
+$planSingleSpecies = $buildFilterPlan.Invoke($null, @($sameSpeciesTwo, $mapMany))
+Assert-True ((-not $planHeroOnly.ShouldActivate) -and (-not $planSingleSpecies.ShouldActivate) -and ($planSingleSpecies.SelectableSpeciesCount -eq 1)) "MonsterFilterEngine：纯非怪物或选框内仅单一怪物种类（即便地图另有他种）时不展示无意义筛选条"
+
+# 3) 混合列表 + 行动序排序 + 地图不可选怪种禁用并按行动序排列
+$mixedTargets = [Activator]::CreateInstance($targetListType)
+$mixedTargets.Add((New-TargetDesc 0 101 1001 "友方A" "ui://p1" $false 0 0 0))       # 非怪物槽位 0 应不动
+$mixedTargets.Add((New-TargetDesc 1 301 9999 "典狱长" "ui://boss" $true 60 1 1))     # Boss (aw=60)
+$mixedTargets.Add((New-TargetDesc 2 202 9001 "罪恶茶壶" "ui://m1" $true 10 4 2))     # 小怪晚刷 (aw=10, seq=4)
+$mixedTargets.Add((New-TargetDesc 3 201 9001 "罪恶茶壶" "ui://m1" $true 10 2 1))     # 小怪早刷 (aw=10, seq=2)
+
+$mapWithExtra = [Activator]::CreateInstance($mapListType)
+$mapWithExtra.Add((New-MapMonster 301 9999 "典狱长" "ui://boss" 60 1 1))
+$mapWithExtra.Add((New-MapMonster 250 9500 "精英守卫" "ui://elite" 50 3 1))          # 不在选框候选中，应禁用变暗且排在小怪与Boss之间
+$mapWithExtra.Add((New-MapMonster 201 9001 "罪恶茶壶" "ui://m1" 10 2 1))
+$mapWithExtra.Add((New-MapMonster 202 9001 "罪恶茶壶" "ui://m1" 10 4 2))
+
+$planMixed = $buildFilterPlan.Invoke($null, @($mixedTargets, $mapWithExtra))
+$orderedCsv = (@($planMixed.OrderedCandidateIndices) -join ",")
+$speciesOrderCsv = (@($planMixed.Species | ForEach-Object { $_.HeroId }) -join ",")
+$sp0 = $planMixed.Species[0]
+$sp1 = $planMixed.Species[1]
+$sp2 = $planMixed.Species[2]
+$sp0MembersCsv = (@($sp0.MemberOriginalIndices) -join ",")
+$mixedOk = $planMixed.ShouldActivate `
+    -and ($orderedCsv -eq "0,3,2,1") `
+    -and ($speciesOrderCsv -eq "9001,9500,9999") `
+    -and $sp0.HasSelectableCandidate -and ($sp0.SelectableCount -eq 2) -and ($sp0MembersCsv -eq "3,2") `
+    -and (-not $sp1.HasSelectableCandidate) -and ($sp1.SelectableCount -eq 0) -and ($sp1.IconUrl -eq "ui://elite") `
+    -and $sp2.HasSelectableCandidate -and ($sp2.SelectableCount -eq 1)
+Assert-True $mixedOk "MonsterFilterEngine：非怪物槽位不动、全表与种类栏均按行动序排序、选框外地图怪种禁用变暗"
+
+# 4) 点击切换与还原状态机 + 过滤可见下标 + 已选统计
+$nextDisabled = $resolveNextFilter.Invoke($null, @([Nullable[int]]$null, [int]9500, $false))
+$nextEnterA = $resolveNextFilter.Invoke($null, @([Nullable[int]]$null, [int]9001, $true))
+$nextSwitchB = $resolveNextFilter.Invoke($null, @([Nullable[int]]9001, [int]9999, $true))
+$nextToggleOff = $resolveNextFilter.Invoke($null, @([Nullable[int]]9999, [int]9999, $true))
+$visAll = (@($planMixed.GetVisibleOriginalIndices([Nullable[int]]$null)) -join ",")
+$vis9001 = (@($planMixed.GetVisibleOriginalIndices([Nullable[int]]9001)) -join ",")
+$vis9999 = (@($planMixed.GetVisibleOriginalIndices([Nullable[int]]9999)) -join ",")
+
+$selSet = [long[]]@(202)
+$cnt9001 = $countSelectedInSpecies.Invoke($null, [object[]]@($sp0, $selSet))
+$cnt9999 = $countSelectedInSpecies.Invoke($null, [object[]]@($sp2, $selSet))
+
+$clickStateOk = ($null -eq $nextDisabled) `
+    -and ($nextEnterA -eq 9001) `
+    -and ($nextSwitchB -eq 9999) `
+    -and ($null -eq $nextToggleOff) `
+    -and ($visAll -eq "0,3,2,1") `
+    -and ($vis9001 -eq "3,2") `
+    -and ($vis9999 -eq "1") `
+    -and ($cnt9001 -eq 1) -and ($cnt9999 -eq 0)
+Assert-True $clickStateOk "MonsterFilterEngine：点击不可选忽略、点击种类筛选/切换、再点自身还原全部及已选统计"
+
+# 5) 棋盘点选联动 + 5 态视觉判定（禁用/普通/变暗/激活/悬停高亮）
+$clrNone = -not $shouldClearOnBoard.Invoke($null, @([Nullable[int]]$null, $true, [int]9999))
+$clrSame = -not $shouldClearOnBoard.Invoke($null, @([Nullable[int]]9001, $true, [int]9001))
+$clrOtherMonster = $shouldClearOnBoard.Invoke($null, @([Nullable[int]]9001, $true, [int]9999))
+$clrHero = $shouldClearOnBoard.Invoke($null, @([Nullable[int]]9001, $false, [int]1001))
+
+$vsDisabled = [Enum]::Parse($slotStateEnum, "Disabled")
+$vsNormal = [Enum]::Parse($slotStateEnum, "Normal")
+$vsDimmed = [Enum]::Parse($slotStateEnum, "Dimmed")
+$vsActive = [Enum]::Parse($slotStateEnum, "Active")
+$vsHovered = [Enum]::Parse($slotStateEnum, "Hovered")
+
+$stDis1 = $resolveSlotVisual.Invoke($null, @($false, [Nullable[int]]$null, [int]9500, $false)) -eq $vsDisabled
+$stDisHover = $resolveSlotVisual.Invoke($null, @($false, [Nullable[int]]9001, [int]9500, $true)) -eq $vsDisabled
+$stNorm = $resolveSlotVisual.Invoke($null, @($true, [Nullable[int]]$null, [int]9001, $false)) -eq $vsNormal
+$stNormHover = $resolveSlotVisual.Invoke($null, @($true, [Nullable[int]]$null, [int]9001, $true)) -eq $vsHovered
+$stAct = $resolveSlotVisual.Invoke($null, @($true, [Nullable[int]]9001, [int]9001, $false)) -eq $vsActive
+$stDim = $resolveSlotVisual.Invoke($null, @($true, [Nullable[int]]9001, [int]9999, $false)) -eq $vsDimmed
+$stDimHover = $resolveSlotVisual.Invoke($null, @($true, [Nullable[int]]9001, [int]9999, $true)) -eq $vsHovered
+
+Assert-True ($clrNone -and $clrSame -and $clrOtherMonster -and $clrHero -and $stDis1 -and $stDisHover -and $stNorm -and $stNormHover -and $stAct -and $stDim -and $stDimHover) "MonsterFilterEngine：棋盘点选异类自动切回全部，以及 5 态视觉判定边界（禁用永不悬停高亮）"
 
 # 6) BoardHitTestEngine 棋盘投影命中与防拖镜头判定
 $hitType = $asm.GetType("PveSelectEnhanceMod.BoardHitTestEngine")
@@ -119,7 +175,6 @@ $vsOk = ($resolveState.Invoke($null, @($false, $false)) -eq $stEligible) `
     -and ($resolveState.Invoke($null, @($false, $true)) -eq $stSelected) `
     -and ($resolveState.Invoke($null, @($true, $true)) -eq $stHoveredSel)
 
-# 原生 MarkManager 接管时仅释放所有权不覆写；在途加载期间绝不每帧重发；离场/隐藏时已拥有才清理；同态不重复调用
 $syncApply = $decideSync.Invoke($null, @($true, $false, $false, $false, $stNone, $stEligible)) -eq $actApply
 $syncNoop = $decideSync.Invoke($null, @($true, $false, $true, $false, $stHovered, $stHovered)) -eq $actNone
 $syncInFlightSuppress = $decideSync.Invoke($null, @($true, $false, $true, $true, $stNone, $stEligible)) -eq $actNone
@@ -130,19 +185,16 @@ $syncHideClear = $decideSync.Invoke($null, @($false, $false, $true, $false, $stE
 $syncHideClearInFlight = $decideSync.Invoke($null, @($false, $false, $true, $true, $stNone, $stEligible)) -eq $actClear
 $syncHideUnowned = $decideSync.Invoke($null, @($false, $false, $false, $false, $stNone, $stNone)) -eq $actNone
 
-# 异步材质加载完成竞态：关闭/跨会话立即清零；中途原生接管让权；中途状态变化补刷最新色
 $asyncStaleSession = $decideAsync.Invoke($null, @([int]1, [int]2, $true, $false, $true, $stEligible, [int]1, [int]1)) -eq $actClear
 $asyncHidden = $decideAsync.Invoke($null, @([int]2, [int]2, $false, $false, $true, $stEligible, [int]1, [int]1)) -eq $actClear
 $asyncNativeTookOver = $decideAsync.Invoke($null, @([int]2, [int]2, $true, $true, $true, $stEligible, [int]1, [int]1)) -eq $actRelease
 $asyncStateChanged = $decideAsync.Invoke($null, @([int]2, [int]2, $true, $false, $true, $stHovered, [int]1, [int]2)) -eq $actApply
 $asyncFreshOk = $decideAsync.Invoke($null, @([int]2, [int]2, $true, $false, $true, $stEligible, [int]1, [int]1)) -eq $actNone
 
-# 全屏透明底放行但小面积选框黑条/按钮绝不放行
 $bdFullOk = $isBackdrop.Invoke($null, @($true, $true, $false, [single]1920, [single]1080, [single]1920, [single]1080))
 $bdBarBlocked = -not $isBackdrop.Invoke($null, @($true, $true, $false, [single]1600, [single]220, [single]1920, [single]1080))
 $bdBtnBlocked = -not $isBackdrop.Invoke($null, @($true, $true, $true, [single]1920, [single]1080, [single]1920, [single]1080))
 
-# 隐藏选框棋盘直点策略：隐藏+开启自动弹回且目标已选时保留选中并弹回选框（绝不静默反选）；展开态或关闭自动弹回时沿用原版切换
 $clickActionEnum = $asm.GetType("PveSelectEnhanceMod.BoardClickAction")
 $decideClick = $policyType.GetMethod("DecideBoardClickAction")
 $shouldRestore = $policyType.GetMethod("ShouldRestoreHiddenWindow")
@@ -249,13 +301,16 @@ foreach ($m in $deniedModes) {
 }
 Assert-True ($allowedOk -and $deniedOk) "MonsterOrderTracker.IsAllowedPveMapMode：仅放行常规 PVE 四模式，排除新手教学/英雄试炼/PVP/未知模式"
 
-# 13) 刷怪前 SeedSpawnOrder 再 RegisterSpawn：确保既有老怪永不被首包新怪抢占 spawnSeq=1
+# 13) 刷怪前 SeedSpawnOrder 再 RegisterSpawn + GetSpawnOrderHint 只读复用
 $tSeq = [Activator]::CreateInstance($trackerType)
 $existingSeed = [Activator]::CreateInstance($longListType)
 $existingSeed.Add([long]2001)
 $existingSeed.Add([long]2002)
 $trackerType.GetMethod("SeedSpawnOrder").Invoke($tSeq, [object[]]@(,$existingSeed))
 $regSpawn.Invoke($tSeq, @([long]2003))
+$hint2001 = $trackerType.GetMethod("GetSpawnOrderHint").Invoke($tSeq, @([long]2001))
+$hint2003 = $trackerType.GetMethod("GetSpawnOrderHint").Invoke($tSeq, @([long]2003))
+$hintUnknown = $trackerType.GetMethod("GetSpawnOrderHint").Invoke($tSeq, @([long]999999))
 $seqEntries = [Activator]::CreateInstance($entryListType)
 $seqEntries.Add((New-OrderEntry 0 2003 $true 10 3))
 $seqEntries.Add((New-OrderEntry 1 2002 $true 10 2))
@@ -264,4 +319,53 @@ $seqArgs = [object[]]@($seqEntries, $null)
 $seqChanged = $trackerType.GetMethod("ComputeSortedPermutation").Invoke($tSeq, $seqArgs)
 $seqPerm = [int[]]$seqArgs[1]
 $seqOrderedIds = @($seqPerm | ForEach-Object { $seqEntries[$_].EntityId })
-Assert-True ($seqChanged -and (($seqOrderedIds -join ",") -eq "2001,2002,2003")) "MonsterOrderTracker：刷怪前先 Seed 既有老怪再 RegisterSpawn 新怪不反转同权重次序"
+Assert-True ($seqChanged -and (($seqOrderedIds -join ",") -eq "2001,2002,2003") -and ($hint2001 -eq 1) -and ($hint2003 -eq 3) -and ($hintUnknown -eq [int]::MaxValue)) "MonsterOrderTracker：刷怪前先 Seed 既有老怪再 RegisterSpawn 新怪不反转同权重次序，且 GetSpawnOrderHint 返回准确序号"
+
+# 14) GroupConfig 跨版本升级兼容：清洗 v1.1.1 废弃旧折叠键，补齐 enableMonsterFilter=true 且保留既有用户设置
+$groupCfgType = $asm.GetType("PveSelectEnhanceMod.GroupConfig")
+$tmpDir = Join-Path ([System.IO.Path]::GetTempPath()) ("pve_select_cfg_migration_" + [Guid]::NewGuid().ToString("N"))
+New-Item -ItemType Directory -Path $tmpDir | Out-Null
+$tmpCfgPath = Join-Path $tmpDir "config.json"
+try {
+    $legacyJson = @'
+{
+  "enabled": true,
+  "enableBoardClickSelect": true,
+  "boardSelectOnlyWhenHidden": true,
+  "enableMonsterTileOrder": false,
+  "enableMonsterGrouping": false,
+  "monsterCountThreshold": 5,
+  "categoryNameStrokeColorHex": "#BE185D",
+  "categoryNameColorHex": ""
+}
+'@
+    [System.IO.File]::WriteAllText($tmpCfgPath, $legacyJson, [System.Text.UTF8Encoding]::new($false))
+    $mc = [CesiumLoader.SDK.Configuration.ModConfig]::ForModId("PveSelectEnhanceMod_MigrationTest", $tmpDir)
+    [void]$groupCfgType.GetMethod("PopulateDefaults").Invoke($null, [object[]]@($mc))
+    [void]$mc.SaveIfDirty()
+    $loadedCfg = [Activator]::CreateInstance($groupCfgType)
+    [void]$groupCfgType.GetMethod("LoadFrom").Invoke($loadedCfg, [object[]]@($mc))
+    $savedJson = (Get-Content -LiteralPath $tmpCfgPath -Raw -Encoding UTF8) | ConvertFrom-Json
+
+    $topKeys = @($savedJson.PSObject.Properties | ForEach-Object { $_.Name })
+    $deprecatedRemoved = (-not $mc.Has("enableMonsterGrouping")) `
+        -and (-not $mc.Has("monsterCountThreshold")) `
+        -and (-not $mc.Has("categoryNameStrokeColorHex")) `
+        -and (-not $mc.Has("categoryNameColorHex")) `
+        -and ($topKeys -notcontains "enableMonsterGrouping") `
+        -and ($topKeys -notcontains "monsterCountThreshold") `
+        -and ($topKeys -notcontains "categoryNameStrokeColorHex") `
+        -and ($topKeys -notcontains "categoryNameColorHex")
+    $preservedAndAdded = $loadedCfg.Enabled `
+        -and $loadedCfg.EnableBoardClickSelect `
+        -and $loadedCfg.BoardSelectOnlyWhenHidden `
+        -and (-not $loadedCfg.EnableMonsterTileOrder) `
+        -and $loadedCfg.EnableMonsterFilter `
+        -and ($savedJson.boardSelectOnlyWhenHidden -eq $true) `
+        -and ($savedJson.enableMonsterTileOrder -eq $false) `
+        -and ($savedJson.enableMonsterFilter -eq $true)
+    Assert-True ($deprecatedRemoved -and $preservedAndAdded) "GroupConfig 升级兼容：自动清洗 4 个旧折叠键并落盘，同时补齐 enableMonsterFilter 且保留既有用户开关"
+} finally {
+    [CesiumLoader.SDK.Configuration.ModConfig]::ClearCache()
+    Remove-Item -LiteralPath $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
+}

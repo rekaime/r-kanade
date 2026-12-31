@@ -222,6 +222,14 @@ namespace PveSelectEnhanceMod
                 || mapModeType == 12;
         }
 
+        /// <summary>
+        /// 查询已记录的刷怪序号（未追踪返回 int.MaxValue，供选框按行动序排序时只读复用）。
+        /// </summary>
+        public int GetSpawnOrderHint(long entityId)
+        {
+            return GetSpawnSeq(entityId);
+        }
+
         private void EnsureTracked(long entityId)
         {
             if (entityId <= 0)

@@ -148,6 +148,11 @@ namespace PveSelectEnhanceMod
             }
         }
 
+        public int GetSpawnOrderHint(long entityId)
+        {
+            return _active ? _tracker.GetSpawnOrderHint(entityId) : int.MaxValue;
+        }
+
         public void Dispose()
         {
             _active = false;
