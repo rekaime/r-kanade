@@ -1,0 +1,827 @@
+using System;
+using System.Collections.Generic;
+using System.Reflection;
+using System.Runtime.CompilerServices;
+using CesiumLoader.SDK.Logging;
+using Core.Scene;
+using Core.Unit;
+using Cysharp.Threading.Tasks;
+using FairyGUI;
+using Tools;
+using UI;
+using UnityEngine;
+
+namespace DyingMessageMod
+{
+    /// <summary>
+    /// 棋盘存活队友纯泛红呈现器：
+    /// - 优先复用宿主原生 3D 轮廓描边（CharacterOutlineController.SetOutline HDR 红色），严格追踪所有权与在途异步版本戳；
+    /// - 当原生 MarkManager 悬停/标记、或选人/选怪窗口开启时立即让权，绝不干扰原版或其他 Mod 高亮；
+    /// - 缺少原生轮廓组件或材质异常时自动降级为纯红色 2D 圆角框（零文本、touchable=false）。
+    /// </summary>
+    internal sealed class BoardTeammateRedPresenter
+    {
+        private const string FallbackLayerName = "__DyingMessage_TeammateFallbackLayer";
+        private const float FallbackPadding = 8f;
+        private const float FallbackMinSize = 68f;
+        private const float FallbackMaxSize = 240f;
+        private const float FallbackCornerRadius = 14f;
+        private const float FallbackLineWidth = 4f;
+        private const float SizeEpsilon = 1.5f;
+
+        // HDR 鲜红色轮廓（与游戏原版 Mark 橙色同级 HDR 强度）
+        private static readonly Color OutlineRedColor = new Color(1.95f, 0.14f, 0.14f, 1.0f);
+        // 原版 MarkManager HDR 橙色（用于异步竞态落地时还原）
+        private static readonly Color NativeMarkOrangeColor = new Color(1.741101f, 0.6051623f, 0.0f, 1.0f);
+
+        private static readonly Color FallbackBorderColor = new Color(1.00f, 0.16f, 0.16f, 0.94f);
+        private static readonly Color FallbackFillColor = new Color(0.95f, 0.08f, 0.08f, 0.16f);
+
+        private const BindingFlags PrivateInstance = BindingFlags.NonPublic | BindingFlags.Instance;
+
+        private static readonly FieldInfo FieldOutlineBlurMat =
+            typeof(CharacterOutlineController).GetField("blurMaterial", PrivateInstance);
+        private static readonly FieldInfo FieldOutlineStepMat =
+            typeof(CharacterOutlineController).GetField("stepMaterail", PrivateInstance);
+        private static readonly FieldInfo FieldOutlineDrawMat =
+            typeof(CharacterOutlineController).GetField("drawMaterial", PrivateInstance);
+        private static readonly FieldInfo FieldOutlineIsActive =
+            typeof(CharacterOutlineController).GetField("isOutline", PrivateInstance);
+        private static readonly FieldInfo FieldOutlineColor =
+            typeof(CharacterOutlineController).GetField("outlineColor", PrivateInstance);
+        private static readonly FieldInfo FieldOutlineChildRenderer =
+            typeof(CharacterOutlineController).GetField("childRenderer", PrivateInstance);
+        private static readonly MethodInfo MethodOutlineClearAllAsset =
+            typeof(CharacterOutlineController).GetMethod("ClearAllAsset", PrivateInstance);
+        private static readonly FieldInfo FieldCachedSelectMonsterWindow =
+            typeof(UIManager).GetField("_cachedBattleSelectMonsterWindow", PrivateInstance);
+
+        private sealed class TeammateSlot
+        {
+            public long PlayerId;
+            public Character CharacterInst;
+            public CharacterAnimator Animator;
+            public CharacterOutlineController OutlineController;
+            public bool HasNativeOutline;
+            public bool ModOwnsOutline;
+            public bool OutlineLoadInFlight;
+            public bool RedApplied;
+            public bool DesiredRed;
+            public int OutlineOpVersion;
+            public List<Renderer> CachedRenderers;
+            public GGraph FallbackFrame;
+            public float LastFallbackW;
+            public float LastFallbackH;
+        }
+
+        private readonly ModLogger _log;
+        private readonly Dictionary<long, TeammateSlot> _slots = new Dictionary<long, TeammateSlot>();
+        private readonly List<long> _staleIdsScratch = new List<long>();
+        private GComponent _fallbackLayer;
+        private bool _active;
+        private int _sessionVersion;
+        private bool _fallbackLogged;
+
+        public BoardTeammateRedPresenter(ModLogger log)
+        {
+            _log = log;
+        }
+
+        public bool HasAnyFallbackActive
+        {
+            get
+            {
+                if (!_active)
+                    return false;
+                foreach (KeyValuePair<long, TeammateSlot> kv in _slots)
+                {
+                    TeammateSlot slot = kv.Value;
+                    if (slot != null && slot.DesiredRed && !slot.HasNativeOutline)
+                        return true;
+                }
+                return false;
+            }
+        }
+
+        public void Sync(
+            Dictionary<long, Character> teammateCharacters,
+            HashSet<long> lethalTeammateIds)
+        {
+            _active = true;
+
+            bool globalExternalModal = IsNativeMarkModeActiveSafe() || IsExternalSelectionModalShowingSafe();
+
+            // 1) 移除已不存在或已更换 Character 实例的旧槽位
+            _staleIdsScratch.Clear();
+            foreach (KeyValuePair<long, TeammateSlot> kv in _slots)
+            {
+                Character curChar = null;
+                bool exists = teammateCharacters != null && teammateCharacters.TryGetValue(kv.Key, out curChar);
+                if (!exists || !IsUnityObjectAliveSafe(curChar) || !ReferenceEquals(curChar, kv.Value.CharacterInst))
+                {
+                    _staleIdsScratch.Add(kv.Key);
+                }
+            }
+            for (int i = 0; i < _staleIdsScratch.Count; i++)
+            {
+                long id = _staleIdsScratch[i];
+                if (_slots.TryGetValue(id, out TeammateSlot oldSlot))
+                {
+                    DisposeSlot(oldSlot);
+                    _slots.Remove(id);
+                }
+            }
+            _staleIdsScratch.Clear();
+
+            // 2) 为致死集合中尚未登记的存活队友建槽
+            if (teammateCharacters != null && lethalTeammateIds != null)
+            {
+                foreach (long pid in lethalTeammateIds)
+                {
+                    if (_slots.ContainsKey(pid))
+                        continue;
+                    if (!teammateCharacters.TryGetValue(pid, out Character ch) || !IsUnityObjectAliveSafe(ch))
+                        continue;
+
+                    _slots[pid] = CreateSlot(pid, ch);
+                }
+            }
+
+            // 3) 同步每个槽位的 3D 红轮廓或 2D 兜底框
+            bool anyFallbackVisible = false;
+            foreach (KeyValuePair<long, TeammateSlot> kv in _slots)
+            {
+                TeammateSlot slot = kv.Value;
+                bool wantRed = lethalTeammateIds != null && lethalTeammateIds.Contains(kv.Key);
+                slot.DesiredRed = wantRed;
+
+                bool nativeMarked = IsNativeMarkedSafe(slot.Animator);
+                bool externalModalYield = globalExternalModal;
+
+                if (slot.HasNativeOutline && IsUnityObjectAliveSafe(slot.OutlineController))
+                {
+                    HideFallbackFrame(slot);
+                    SyncSlotNativeOutline(slot, wantRed, nativeMarked, externalModalYield);
+                }
+                else
+                {
+                    if (wantRed && !nativeMarked && !externalModalYield)
+                    {
+                        if (UpdateFallbackFrame(slot))
+                        {
+                            anyFallbackVisible = true;
+                        }
+                    }
+                    else
+                    {
+                        HideFallbackFrame(slot);
+                    }
+                }
+            }
+
+            if (_fallbackLayer != null && !_fallbackLayer.isDisposed)
+            {
+                _fallbackLayer.visible = anyFallbackVisible;
+            }
+        }
+
+        /// <summary>
+        /// 仅在存在 2D 兜底框时随相机更新位置；正常 3D 轮廓路径零每帧开销。
+        /// </summary>
+        public void RefreshFallbackProjection()
+        {
+            if (!_active || !HasAnyFallbackActive)
+                return;
+
+            bool globalExternalModal = IsNativeMarkModeActiveSafe() || IsExternalSelectionModalShowingSafe();
+            bool anyVisible = false;
+
+            foreach (KeyValuePair<long, TeammateSlot> kv in _slots)
+            {
+                TeammateSlot slot = kv.Value;
+                if (slot == null || slot.HasNativeOutline)
+                    continue;
+
+                bool externalActive = globalExternalModal || IsNativeMarkedSafe(slot.Animator);
+                if (slot.DesiredRed && !externalActive && UpdateFallbackFrame(slot))
+                {
+                    anyVisible = true;
+                }
+                else
+                {
+                    HideFallbackFrame(slot);
+                }
+            }
+
+            if (_fallbackLayer != null && !_fallbackLayer.isDisposed)
+            {
+                _fallbackLayer.visible = anyVisible;
+            }
+        }
+
+        public void ClearAll()
+        {
+            _active = false;
+            _sessionVersion++;
+
+            foreach (KeyValuePair<long, TeammateSlot> kv in _slots)
+            {
+                DisposeSlot(kv.Value);
+            }
+            _slots.Clear();
+            _staleIdsScratch.Clear();
+
+            if (_fallbackLayer != null && !_fallbackLayer.isDisposed)
+            {
+                _fallbackLayer.RemoveFromParent();
+                _fallbackLayer.Dispose();
+            }
+            _fallbackLayer = null;
+        }
+
+        private TeammateSlot CreateSlot(long playerId, Character ch)
+        {
+            CharacterAnimator anim = ResolveCharacterAnimatorSafe(ch);
+            CharacterOutlineController ctrl = ResolveOutlineControllerSafe(ch, anim);
+            return new TeammateSlot
+            {
+                PlayerId = playerId,
+                CharacterInst = ch,
+                Animator = anim,
+                OutlineController = ctrl,
+                HasNativeOutline = IsUnityObjectAliveSafe(ctrl),
+                LastFallbackW = -1f,
+                LastFallbackH = -1f,
+            };
+        }
+
+        private void SyncSlotNativeOutline(TeammateSlot slot, bool wantRed, bool nativeMarked, bool externalModalYield)
+        {
+            if (slot == null || !IsUnityObjectAliveSafe(slot.OutlineController))
+                return;
+
+            OutlineSyncAction action = TeammateOutlinePolicy.DecideSyncAction(
+                wantRed,
+                nativeMarked,
+                externalModalYield,
+                slot.ModOwnsOutline,
+                slot.OutlineLoadInFlight,
+                slot.RedApplied);
+
+            switch (action)
+            {
+                case OutlineSyncAction.ReleaseOwnershipOnly:
+                    slot.ModOwnsOutline = false;
+                    slot.RedApplied = false;
+                    slot.OutlineOpVersion++;
+                    break;
+
+                case OutlineSyncAction.ClearOutline:
+                    ClearSlotOutline(slot);
+                    break;
+
+                case OutlineSyncAction.ApplyRed:
+                    ApplySlotRedOutline(slot);
+                    break;
+            }
+        }
+
+        private void ApplySlotRedOutline(TeammateSlot slot)
+        {
+            CharacterOutlineController ctrl = slot.OutlineController;
+            if (!IsUnityObjectAliveSafe(ctrl))
+                return;
+
+            slot.ModOwnsOutline = true;
+            slot.OutlineOpVersion++;
+
+            int expectedSession = _sessionVersion;
+            int expectedOp = slot.OutlineOpVersion;
+
+            try
+            {
+                UniTask.Awaiter awaiter = StartSetOutlineSafe(ctrl, true, OutlineRedColor);
+                if (awaiter.IsCompleted)
+                {
+                    CompleteAwaiterSafe(awaiter);
+                    if (!AreOutlineMaterialsReadySafe(ctrl))
+                    {
+                        DegradeSlotToFallback(slot, "原生轮廓材质未就绪");
+                        return;
+                    }
+                    slot.OutlineLoadInFlight = false;
+                    slot.RedApplied = true;
+                    return;
+                }
+
+                slot.OutlineLoadInFlight = true;
+                slot.RedApplied = false;
+                awaiter.OnCompleted(() => OnOutlineAsyncCompleted(ctrl, slot.Animator, slot, expectedSession, expectedOp, awaiter));
+            }
+            catch (Exception ex)
+            {
+                DegradeSlotToFallback(slot, ex.Message);
+            }
+        }
+
+        private void OnOutlineAsyncCompleted(
+            CharacterOutlineController ctrl,
+            CharacterAnimator anim,
+            TeammateSlot slot,
+            int expectedSession,
+            int expectedOp,
+            UniTask.Awaiter awaiter)
+        {
+            slot.OutlineLoadInFlight = false;
+
+            try
+            {
+                CompleteAwaiterSafe(awaiter);
+            }
+            catch (Exception ex)
+            {
+                DegradeSlotToFallback(slot, ex.Message);
+                return;
+            }
+
+            if (!IsUnityObjectAliveSafe(ctrl))
+                return;
+
+            if (!AreOutlineMaterialsReadySafe(ctrl))
+            {
+                DegradeSlotToFallback(slot, "原生轮廓材质加载返回空");
+                return;
+            }
+
+            bool nativeMarked = IsNativeMarkedSafe(anim);
+            bool externalModalYield = IsNativeMarkModeActiveSafe() || IsExternalSelectionModalShowingSafe();
+
+            OutlineSyncAction action = TeammateOutlinePolicy.DecideAsyncCompletionAction(
+                expectedSession,
+                _sessionVersion,
+                _active,
+                nativeMarked,
+                externalModalYield,
+                slot.ModOwnsOutline,
+                slot.DesiredRed,
+                expectedOp,
+                slot.OutlineOpVersion);
+
+            try
+            {
+                switch (action)
+                {
+                    case OutlineSyncAction.ReleaseOwnershipOnly:
+                        slot.ModOwnsOutline = false;
+                        slot.RedApplied = false;
+                        if (nativeMarked)
+                        {
+                            UniTask.Awaiter restore = StartSetOutlineSafe(ctrl, true, NativeMarkOrangeColor);
+                            if (restore.IsCompleted)
+                            {
+                                CompleteAwaiterSafe(restore);
+                            }
+                        }
+                        break;
+
+                    case OutlineSyncAction.ClearOutline:
+                        if (!ReadOutlineActiveFlagSafe(ctrl) || IsCurrentOutlineModRedSafe(ctrl))
+                        {
+                            ForceClearOutlineSyncSafe(ctrl);
+                        }
+                        slot.ModOwnsOutline = false;
+                        slot.RedApplied = false;
+                        break;
+
+                    case OutlineSyncAction.ApplyRed:
+                        UniTask.Awaiter sync = StartSetOutlineSafe(ctrl, true, OutlineRedColor);
+                        if (sync.IsCompleted)
+                        {
+                            CompleteAwaiterSafe(sync);
+                            slot.RedApplied = true;
+                        }
+                        break;
+
+                    default:
+                        slot.RedApplied = true;
+                        break;
+                }
+            }
+            catch (Exception ex)
+            {
+                DegradeSlotToFallback(slot, ex.Message);
+            }
+        }
+
+        private void ClearSlotOutline(TeammateSlot slot)
+        {
+            if (slot == null)
+                return;
+
+            bool owned = slot.ModOwnsOutline;
+            slot.ModOwnsOutline = false;
+            slot.RedApplied = false;
+            slot.OutlineOpVersion++;
+
+            if (!owned || !IsUnityObjectAliveSafe(slot.OutlineController))
+                return;
+
+            if (IsNativeMarkedSafe(slot.Animator))
+                return;
+
+            try
+            {
+                // 字段级所有权校验：若其他 Mod/系统已覆盖为非本 Mod 红色轮廓，绝不误清对方轮廓
+                if (ReadOutlineActiveFlagSafe(slot.OutlineController) && !IsCurrentOutlineModRedSafe(slot.OutlineController))
+                    return;
+
+                if (AreOutlineMaterialsReadySafe(slot.OutlineController) || ReadOutlineActiveFlagSafe(slot.OutlineController))
+                {
+                    ForceClearOutlineSyncSafe(slot.OutlineController);
+                }
+            }
+            catch (Exception ex)
+            {
+                _log?.Warn("清除队友红色轮廓失败：" + ex.Message);
+            }
+        }
+
+        private void DegradeSlotToFallback(TeammateSlot slot, string reason)
+        {
+            if (slot == null)
+                return;
+
+            slot.HasNativeOutline = false;
+            slot.ModOwnsOutline = false;
+            slot.OutlineLoadInFlight = false;
+            slot.RedApplied = false;
+
+            if (!_fallbackLogged)
+            {
+                _fallbackLogged = true;
+                _log?.Warn("队友原生轮廓描边不可用，已自动降级为纯红 2D 框：" + reason);
+            }
+        }
+
+        private void DisposeSlot(TeammateSlot slot)
+        {
+            if (slot == null)
+                return;
+
+            ClearSlotOutline(slot);
+            if (slot.FallbackFrame != null && !slot.FallbackFrame.isDisposed)
+            {
+                slot.FallbackFrame.RemoveFromParent();
+                slot.FallbackFrame.Dispose();
+            }
+            slot.FallbackFrame = null;
+        }
+
+        private bool UpdateFallbackFrame(TeammateSlot slot)
+        {
+            Camera cam = ResolveBattleCameraSafe();
+            GRoot root = GRoot.inst;
+            if (!IsUnityObjectAliveSafe(cam) || root == null || root.isDisposed || !IsUnityObjectAliveSafe(slot.CharacterInst))
+            {
+                HideFallbackFrame(slot);
+                return false;
+            }
+
+            if (slot.CachedRenderers == null)
+            {
+                slot.CachedRenderers = CollectRenderersSafe(slot.CharacterInst, slot.OutlineController);
+            }
+
+            if (!TryProjectBoundsSafe(cam, root, slot.CharacterInst, slot.CachedRenderers, out float bx, out float by, out float bw, out float bh))
+            {
+                HideFallbackFrame(slot);
+                return false;
+            }
+
+            EnsureFallbackLayer(root);
+            if (slot.FallbackFrame == null || slot.FallbackFrame.isDisposed)
+            {
+                GGraph g = new GGraph();
+                g.name = "__DyingMessage_Mate_" + slot.PlayerId;
+                g.touchable = false;
+                _fallbackLayer.AddChild(g);
+                slot.FallbackFrame = g;
+                slot.LastFallbackW = -1f;
+                slot.LastFallbackH = -1f;
+            }
+
+            slot.FallbackFrame.SetXY(bx, by);
+            if (Math.Abs(bw - slot.LastFallbackW) > SizeEpsilon || Math.Abs(bh - slot.LastFallbackH) > SizeEpsilon)
+            {
+                slot.LastFallbackW = bw;
+                slot.LastFallbackH = bh;
+                slot.FallbackFrame.SetSize(bw, bh);
+                slot.FallbackFrame.shape.DrawRoundRect(
+                    FallbackLineWidth,
+                    FallbackBorderColor,
+                    FallbackFillColor,
+                    FallbackCornerRadius,
+                    FallbackCornerRadius,
+                    FallbackCornerRadius,
+                    FallbackCornerRadius);
+            }
+            slot.FallbackFrame.visible = true;
+            return true;
+        }
+
+        private void EnsureFallbackLayer(GRoot root)
+        {
+            if (_fallbackLayer == null || _fallbackLayer.isDisposed)
+            {
+                _fallbackLayer = new GComponent();
+                _fallbackLayer.name = FallbackLayerName;
+                _fallbackLayer.opaque = false;
+                _fallbackLayer.touchable = false;
+                _fallbackLayer.sortingOrder = 0;
+                root.AddChild(_fallbackLayer);
+            }
+
+            if (Math.Abs(_fallbackLayer.width - root.width) > 0.5f || Math.Abs(_fallbackLayer.height - root.height) > 0.5f)
+            {
+                _fallbackLayer.SetSize(root.width, root.height);
+            }
+        }
+
+        private static void HideFallbackFrame(TeammateSlot slot)
+        {
+            if (slot != null && slot.FallbackFrame != null && !slot.FallbackFrame.isDisposed && slot.FallbackFrame.visible)
+            {
+                slot.FallbackFrame.visible = false;
+            }
+        }
+
+        // =====================================================================
+        // Unity ECall 隔离辅助方法（严禁在下列方法内放置 try/catch，满足 CESIUM004）
+        // =====================================================================
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static bool IsUnityObjectAliveSafe(UnityEngine.Object obj)
+        {
+            return obj != null;
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static CharacterAnimator ResolveCharacterAnimatorSafe(Character ch)
+        {
+            if (ch == null)
+                return null;
+            if (ch.characterAnimator != null)
+                return ch.characterAnimator;
+            GameObject root = ch.characterObject != null ? ch.characterObject.gameObject : ch.cachedGo;
+            return root != null ? root.GetComponentInChildren<CharacterAnimator>(true) : null;
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static CharacterOutlineController ResolveOutlineControllerSafe(Character ch, CharacterAnimator anim)
+        {
+            if (anim != null)
+            {
+                CharacterOutlineController onAnim = anim.GetComponent<CharacterOutlineController>()
+                    ?? anim.GetComponentInChildren<CharacterOutlineController>(true);
+                if (onAnim != null)
+                    return onAnim;
+            }
+            if (ch == null)
+                return null;
+            GameObject root = ch.characterObject != null ? ch.characterObject.gameObject : ch.cachedGo;
+            return root != null ? root.GetComponentInChildren<CharacterOutlineController>(true) : null;
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static bool IsNativeMarkedSafe(CharacterAnimator anim)
+        {
+            return anim != null && anim.Marked;
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static bool IsNativeMarkModeActiveSafe()
+        {
+            BattleSceneController bsc = BattleSceneController.inst;
+            return bsc != null && bsc.MarkManager != null && bsc.MarkManager.IsActive;
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static bool IsExternalSelectionModalShowingSafe()
+        {
+            if (!SimpleSingletonProvider<UIManager>.hasInstance)
+                return false;
+            UIManager uiMgr = SimpleSingletonProvider<UIManager>.inst;
+            if (uiMgr == null)
+                return false;
+
+            if (FieldCachedSelectMonsterWindow != null)
+            {
+                BattleSelectMonsterWindow selWin = FieldCachedSelectMonsterWindow.GetValue(uiMgr) as BattleSelectMonsterWindow;
+                if (selWin != null && !selWin.isDisposed && selWin.isShowing)
+                    return true;
+            }
+
+            return false;
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static bool AreOutlineMaterialsReadySafe(CharacterOutlineController ctrl)
+        {
+            if (ctrl == null || FieldOutlineBlurMat == null || FieldOutlineStepMat == null || FieldOutlineDrawMat == null)
+                return false;
+
+            Material blur = FieldOutlineBlurMat.GetValue(ctrl) as Material;
+            Material step = FieldOutlineStepMat.GetValue(ctrl) as Material;
+            Material draw = FieldOutlineDrawMat.GetValue(ctrl) as Material;
+            return blur != null && step != null && draw != null;
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static bool ReadOutlineActiveFlagSafe(CharacterOutlineController ctrl)
+        {
+            if (ctrl == null || FieldOutlineIsActive == null)
+                return false;
+            return (bool)FieldOutlineIsActive.GetValue(ctrl);
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static bool IsCurrentOutlineModRedSafe(CharacterOutlineController ctrl)
+        {
+            if (ctrl == null || FieldOutlineColor == null)
+                return true;
+
+            object raw = FieldOutlineColor.GetValue(ctrl);
+            if (!(raw is Color c))
+                return true;
+
+            return Math.Abs(c.r - OutlineRedColor.r) < 0.05f &&
+                   Math.Abs(c.g - OutlineRedColor.g) < 0.05f &&
+                   Math.Abs(c.b - OutlineRedColor.b) < 0.05f;
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static UniTask.Awaiter StartSetOutlineSafe(CharacterOutlineController ctrl, bool active, Color color)
+        {
+            return ctrl.SetOutline(active, color).GetAwaiter();
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void CompleteAwaiterSafe(UniTask.Awaiter awaiter)
+        {
+            awaiter.GetResult();
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void ForceClearOutlineSyncSafe(CharacterOutlineController ctrl)
+        {
+            if (ctrl == null)
+                return;
+
+            if (FieldOutlineIsActive != null)
+            {
+                FieldOutlineIsActive.SetValue(ctrl, false);
+            }
+            MethodOutlineClearAllAsset?.Invoke(ctrl, null);
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static Camera ResolveBattleCameraSafe()
+        {
+            BattleSceneController bsc = BattleSceneController.inst;
+            if (bsc != null && bsc.mainCamera != null)
+                return bsc.mainCamera;
+            return Camera.main;
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static List<Renderer> CollectRenderersSafe(Character ch, CharacterOutlineController outlineCtrl)
+        {
+            List<Renderer> list = new List<Renderer>();
+            if (ch == null)
+                return list;
+
+            SpriteRenderer mainSprite = outlineCtrl != null ? outlineCtrl.GetComponent<SpriteRenderer>() : null;
+            if (mainSprite != null)
+                list.Add(mainSprite);
+
+            Renderer outlineChild = (outlineCtrl != null && FieldOutlineChildRenderer != null)
+                ? (FieldOutlineChildRenderer.GetValue(outlineCtrl) as Renderer)
+                : null;
+
+            GameObject root = ch.characterObject != null ? ch.characterObject.gameObject : ch.cachedGo;
+            if (root == null)
+                return list;
+
+            Renderer[] all = root.GetComponentsInChildren<Renderer>(true);
+            if (all == null)
+                return list;
+
+            for (int i = 0; i < all.Length; i++)
+            {
+                Renderer r = all[i];
+                if (r == null || ReferenceEquals(r, mainSprite))
+                    continue;
+                if (outlineChild != null && ReferenceEquals(r, outlineChild))
+                    continue;
+
+                string tn = r.GetType().Name;
+                if (tn == "ParticleSystemRenderer" || tn == "TrailRenderer" || tn == "LineRenderer")
+                    continue;
+                if (r is MeshRenderer && r.gameObject.name.IndexOf("Outline", StringComparison.OrdinalIgnoreCase) >= 0)
+                    continue;
+
+                list.Add(r);
+            }
+
+            return list;
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static bool TryProjectBoundsSafe(
+            Camera cam,
+            GRoot root,
+            Character ch,
+            List<Renderer> renderers,
+            out float bx,
+            out float by,
+            out float bw,
+            out float bh)
+        {
+            bx = by = bw = bh = 0f;
+            if (ch == null || ch.cachedGo == null || !ch.cachedGo.activeInHierarchy)
+                return false;
+
+            bool hasBounds = false;
+            Bounds combined = default(Bounds);
+            if (renderers != null)
+            {
+                for (int i = 0; i < renderers.Count; i++)
+                {
+                    Renderer r = renderers[i];
+                    if (r == null || !r.enabled || !r.gameObject.activeInHierarchy)
+                        continue;
+
+                    Bounds b = r.bounds;
+                    if (b.size.sqrMagnitude <= 0.0001f)
+                        continue;
+
+                    if (!hasBounds)
+                    {
+                        combined = b;
+                        hasBounds = true;
+                    }
+                    else
+                    {
+                        combined.Encapsulate(b);
+                    }
+                }
+            }
+
+            if (!hasBounds)
+            {
+                Vector3 pos = ch.cachedTrans.position;
+                combined = new Bounds(pos + new Vector3(0f, 0.75f, 0f), new Vector3(1.0f, 1.4f, 1.0f));
+            }
+
+            float stageH = Screen.height;
+            Vector3 bMin = combined.min;
+            Vector3 bMax = combined.max;
+            float minX = float.MaxValue;
+            float minY = float.MaxValue;
+            float maxX = float.MinValue;
+            float maxY = float.MinValue;
+            bool anyInFront = false;
+
+            for (int corner = 0; corner < 8; corner++)
+            {
+                Vector3 wc = new Vector3(
+                    (corner & 1) == 0 ? bMin.x : bMax.x,
+                    (corner & 2) == 0 ? bMin.y : bMax.y,
+                    (corner & 4) == 0 ? bMin.z : bMax.z);
+
+                Vector3 sp = cam.WorldToScreenPoint(wc);
+                if (sp.z <= 0.01f)
+                    continue;
+
+                anyInFront = true;
+                Vector2 local = root.GlobalToLocal(new Vector2(sp.x, stageH - sp.y));
+                if (local.x < minX) minX = local.x;
+                if (local.x > maxX) maxX = local.x;
+                if (local.y < minY) minY = local.y;
+                if (local.y > maxY) maxY = local.y;
+            }
+
+            if (!anyInFront)
+                return false;
+
+            float rawW = Math.Max(0f, maxX - minX) + FallbackPadding * 2f;
+            float rawH = Math.Max(0f, maxY - minY) + FallbackPadding * 2f;
+            bw = Math.Min(FallbackMaxSize, Math.Max(FallbackMinSize, rawW));
+            bh = Math.Min(FallbackMaxSize, Math.Max(FallbackMinSize, rawH));
+            bx = (minX + maxX) * 0.5f - bw * 0.5f;
+            by = (minY + maxY) * 0.5f - bh * 0.5f;
+
+            return !(bx + bw < 0f || bx > root.width || by + bh < 0f || by > root.height);
+        }
+    }
+}

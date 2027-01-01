@@ -30,7 +30,8 @@ astral-party-toys/
     ├── ReconnectReturnTeamMod/    # 不要把我一个人留在这绝望的地方口牙（闪退重连打完自动回队/回房）
     ├── PveSelectEnhanceMod/       # PVE 对局选择增强（棋盘直点选怪、选框行动序与怪物类别筛选、同格按挑战序排列）
     ├── FemmeSouleMoveMod/         # 这是何物（梵熏儿沿视口边缘圆角无缝巡游，鼠标穿透）
-    └── ManosabaRefuteCutInMod/    # 異議あり！（艾玛/希罗/雪莉/汉娜战斗击杀、闪避成功与闪避反击时播放魔女审判同款论破演出）
+    ├── ManosabaRefuteCutInMod/    # 異議あり！（艾玛/希罗/雪莉/汉娜战斗击杀、闪避成功与闪避反击时播放魔女审判同款论破演出）
+    └── DyingMessageMod/           # 死亡讯息（手牌/主动技能/棋盘队友等触发源将致死时纯泛红预警，综合结算增减伤、护盾与锁血）
 ```
 
 ## 开发环境准备（Windows 标准目录规范）

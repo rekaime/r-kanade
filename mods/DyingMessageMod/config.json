@@ -1,0 +1,28 @@
+{
+  "enabled": true,
+  "enableCardRed": true,
+  "enableTeammateRed": true,
+  "enableSkillRed": true,
+  "teammateRedOnlyOnMyTurn": true,
+  "handCardOnlyWhenUsable": true,
+  "_comments": {
+    "enabled": {
+      "zh-Hans": "启用死亡讯息总开关（关闭后即时清除全部泛红并停用局内监测）"
+    },
+    "enableCardRed": {
+      "zh-Hans": "致死手牌泛红：打出效果牌或自伤手牌将导致自身阵亡时，对应手牌泛红"
+    },
+    "enableTeammateRed": {
+      "zh-Hans": "致死队友泛红：存在经过队友扣血等效果且经过队友将导致自身阵亡时，棋盘存活队友泛红"
+    },
+    "enableSkillRed": {
+      "zh-Hans": "致死主动技能泛红：释放自身主动技能将导致自身阵亡时，技能按钮泛红"
+    },
+    "teammateRedOnlyOnMyTurn": {
+      "zh-Hans": "队友泛红仅在本机行动回合显示（关闭后只要本机存活且经过队友致死即持续泛红）"
+    },
+    "handCardOnlyWhenUsable": {
+      "zh-Hans": "手牌泛红仅在手牌当前可使用时显示（关闭后非出牌窗口也持续标红高危手牌）"
+    }
+  }
+}
