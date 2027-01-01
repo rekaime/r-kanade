@@ -1,9 +1,9 @@
 {
   "id": "PveSelectEnhanceMod",
   "name": "PVE 对局选择增强",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "author": "rekaime",
-  "description": "突击门、ex 技能、效果牌等可能触发怪物选框的场景，可以直接点选地图怪物，按怪物行动顺序排列并支持顶部种类筛选，同一格怪物按挑战顺序排序（园林偶现怪海找不到怪物于是做了这个 mod）",
+  "description": "突击门、ex 技能、效果牌等可能触发怪物选框的场景，可以直接点选地图怪物，同一格怪物按挑战顺序排序（园林偶现怪海找不到怪物于是做了这个 mod）",
   "permissions": 209,
   "sdkVersion": "4.4.6",
   "platforms": [
