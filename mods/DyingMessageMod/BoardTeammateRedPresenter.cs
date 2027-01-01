@@ -281,13 +281,20 @@ namespace DyingMessageMod
             if (slot == null || !IsUnityObjectAliveSafe(slot.OutlineController))
                 return;
 
+            // 核验宿主真实 isOutline/outlineColor 状态：
+            // 1) 防止 Mark 悬停快进快出（<250ms）清掉轮廓后缓存失真导致永久丢失；
+            // 2) 防止第三方 Mod 正在展示异色轮廓时被本 Mod 抢写覆盖
+            HostOutlineState hostState = !slot.OutlineLoadInFlight
+                ? ReadHostOutlineStateSafe(slot.OutlineController)
+                : HostOutlineState.Inactive;
+
             OutlineSyncAction action = TeammateOutlinePolicy.DecideSyncAction(
                 desiredSeverity,
                 nativeMarked,
                 externalModalYield,
                 slot.ModOwnsOutline,
                 slot.OutlineLoadInFlight,
-                slot.AppliedSeverity);
+                hostState);
 
             switch (action)
             {
@@ -697,6 +704,31 @@ namespace DyingMessageMod
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
+        private static HostOutlineState ReadHostOutlineStateSafe(CharacterOutlineController ctrl)
+        {
+            if (ctrl == null || FieldOutlineIsActive == null)
+                return HostOutlineState.Inactive;
+
+            bool isActive = (bool)FieldOutlineIsActive.GetValue(ctrl);
+            if (!isActive)
+                return HostOutlineState.Inactive;
+
+            if (FieldOutlineColor == null)
+                return HostOutlineState.ForeignColor;
+
+            object raw = FieldOutlineColor.GetValue(ctrl);
+            if (!(raw is Color c))
+                return HostOutlineState.ForeignColor;
+
+            if (MatchesColor(c, OutlineRedColor))
+                return HostOutlineState.ModLethal;
+            if (MatchesColor(c, OutlineWarningColor))
+                return HostOutlineState.ModWarning;
+
+            return HostOutlineState.ForeignColor;
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
         private static bool IsCurrentOutlineModColorSafe(CharacterOutlineController ctrl)
         {
             if (ctrl == null || FieldOutlineColor == null)
@@ -739,8 +771,14 @@ namespace DyingMessageMod
         {
             BattleSceneController bsc = BattleSceneController.inst;
             if (bsc != null && bsc.mainCamera != null)
-                return bsc.mainCamera;
-            return Camera.main;
+            {
+                // PK 战斗期间 BattleShowDirector.CloseBattlePlatform 会禁用 mainCamera，此时严禁继续投影 2D 框穿透 PK 界面
+                if (bsc.mainCamera.enabled && bsc.mainCamera.gameObject.activeInHierarchy)
+                    return bsc.mainCamera;
+                return null;
+            }
+            Camera main = Camera.main;
+            return main != null && main.enabled && main.gameObject.activeInHierarchy ? main : null;
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]

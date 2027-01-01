@@ -21,6 +21,7 @@ namespace DyingMessageMod
     {
         private const string CardOverlayName = "__DyingMessage_CardRed";
         private const string SkillOverlayName = "__DyingMessage_SkillRed";
+        private const string EventChoiceOverlayName = "__DyingMessage_EventCardAlert";
         private const float SizeEpsilon = 0.5f;
         // 以标准视觉尺寸为基准对九宫格贴图做等比缩放：
         // 即使 com_Card 本地分辨率较高（如 350px 再由 zoomOutScale=0.44 缩放），细边框与外阴影仍能保持稳定比例，
@@ -41,7 +42,7 @@ namespace DyingMessageMod
         private static readonly Color FallbackRedBorderColor = new Color(1.00f, 0.25f, 0.23f, 0.82f);
         private static readonly Color FallbackRedFillColor = new Color(0.86f, 0.04f, 0.08f, 0.22f);
         private static readonly Color FallbackOrangeBorderColor = new Color(1.00f, 0.62f, 0.14f, 0.80f);
-        private static readonly Color FallbackOrangeFillColor = new Color(0.90f, 0.42f, 0.04f, 0.17f);
+        private static readonly Color FallbackOrangeFillColor = new Color(0.90f, 0.42f, 0.04f, 0.09f);
 
         private sealed class OverlayEntry
         {
@@ -70,6 +71,9 @@ namespace DyingMessageMod
         private readonly HashSet<UIHandCard_Button_Card> _activeAlertCards = new HashSet<UIHandCard_Button_Card>();
         private readonly List<UIHandCard_Button_Card> _staleOutlineCardsScratch = new List<UIHandCard_Button_Card>();
 
+        private readonly Dictionary<GComponent, OverlayEntry> _eventChoiceOverlays = new Dictionary<GComponent, OverlayEntry>();
+        private readonly HashSet<GComponent> _activeEventChoiceHosts = new HashSet<GComponent>();
+
         private OverlayEntry _skillOverlay;
 
         private NTexture _redGlowTexture;
@@ -83,10 +87,12 @@ namespace DyingMessageMod
         public void Sync(
             List<UIHandCard_Button_Card> cardButtons,
             LethalEvaluationResult result,
-            UIHandCard_Com_Skill skillCom)
+            UIHandCard_Com_Skill skillCom,
+            List<UILandEvent_Button_Card> eventChoiceButtons = null)
         {
             SyncCards(cardButtons, result);
             SyncSkill(skillCom, result != null ? result.ActiveSkillSeverity : AlertSeverity.None);
+            SyncEventChoiceCards(eventChoiceButtons, result);
         }
 
         public void ClearAll()
@@ -100,6 +106,8 @@ namespace DyingMessageMod
             _staleHostsScratch.Clear();
 
             RestoreAllSuppressedOutlines();
+
+            ClearEventChoiceOverlays();
 
             if (_skillOverlay != null)
             {
@@ -359,6 +367,89 @@ namespace DyingMessageMod
             RefreshOverlayGeometry(_skillOverlay, severity, SkillReferenceWidth, fallbackBorder: 2.4f, fallbackCorner: 12f);
         }
 
+        private void SyncEventChoiceCards(
+            List<UILandEvent_Button_Card> eventChoiceButtons,
+            LethalEvaluationResult result)
+        {
+            _activeEventChoiceHosts.Clear();
+
+            if (eventChoiceButtons != null && result != null && result.HasAnyEventChoiceAlerts)
+            {
+                for (int i = 0; i < eventChoiceButtons.Count; i++)
+                {
+                    AlertSeverity severity = result.GetEventChoiceSeverity(i);
+                    if (severity == AlertSeverity.None)
+                        continue;
+
+                    UILandEvent_Button_Card btn = eventChoiceButtons[i];
+                    if (btn == null || btn.isDisposed || !btn.visible || !btn.onStage)
+                        continue;
+
+                    // 优先挂在 com_Card（Child 0），让宿主选定态 downEffect（Child 1）仍位于其上方且点击零拦截
+                    GComponent host = ResolveUnclippedHost(btn.com_Card, btn);
+                    if (host == null || host.isDisposed)
+                        continue;
+
+                    _activeEventChoiceHosts.Add(host);
+                    EnsureEventChoiceOverlayOnHost(host, severity);
+                }
+            }
+
+            if (_eventChoiceOverlays.Count > 0)
+            {
+                _staleHostsScratch.Clear();
+                foreach (KeyValuePair<GComponent, OverlayEntry> kv in _eventChoiceOverlays)
+                {
+                    if (kv.Key == null || kv.Key.isDisposed || !_activeEventChoiceHosts.Contains(kv.Key))
+                    {
+                        _staleHostsScratch.Add(kv.Key);
+                    }
+                }
+
+                for (int i = 0; i < _staleHostsScratch.Count; i++)
+                {
+                    GComponent staleHost = _staleHostsScratch[i];
+                    if (_eventChoiceOverlays.TryGetValue(staleHost, out OverlayEntry entry))
+                    {
+                        DisposeOverlayEntry(entry);
+                        _eventChoiceOverlays.Remove(staleHost);
+                    }
+                }
+                _staleHostsScratch.Clear();
+            }
+        }
+
+        private void EnsureEventChoiceOverlayOnHost(GComponent host, AlertSeverity severity)
+        {
+            if (!_eventChoiceOverlays.TryGetValue(host, out OverlayEntry entry) ||
+                entry == null ||
+                entry.Overlay == null ||
+                entry.Overlay.isDisposed ||
+                entry.Overlay.parent != host)
+            {
+                if (entry != null)
+                {
+                    DisposeOverlayEntry(entry);
+                }
+
+                RemoveStaleChild(host, EventChoiceOverlayName);
+                entry = CreateOverlayEntry(host, EventChoiceOverlayName, severity);
+                _eventChoiceOverlays[host] = entry;
+            }
+
+            RefreshOverlayGeometry(entry, severity, CardReferenceWidth, fallbackBorder: 2.4f, fallbackCorner: 14f);
+        }
+
+        private void ClearEventChoiceOverlays()
+        {
+            foreach (KeyValuePair<GComponent, OverlayEntry> kv in _eventChoiceOverlays)
+            {
+                DisposeOverlayEntry(kv.Value);
+            }
+            _eventChoiceOverlays.Clear();
+            _activeEventChoiceHosts.Clear();
+        }
+
         private void EnsureCardOverlayOnHost(GComponent host, AlertSeverity severity)
         {
             if (!_cardOverlays.TryGetValue(host, out OverlayEntry entry) ||
@@ -443,6 +534,13 @@ namespace DyingMessageMod
                         img.texture = targetTex;
                         entry.AppliedSeverity = desiredSeverity;
                     }
+                    else
+                    {
+                        // 单色贴图罕见构建失败时，降级切换为对应色级 GGraph，杜绝用旧红图误画橙色警告
+                        DegradeEntryToFallbackGraph(entry, desiredSeverity, w, h, fallbackBorder, fallbackCorner);
+                        EnsureOverlayTopAndVisible(entry);
+                        return;
+                    }
                 }
 
                 if (sizeChanged)
@@ -462,27 +560,66 @@ namespace DyingMessageMod
             }
             else if (entry.Overlay is GGraph g && (sizeChanged || severityChanged))
             {
-                entry.LastW = w;
-                entry.LastH = h;
-                entry.AppliedSeverity = desiredSeverity;
-
-                bool isWarning = desiredSeverity == AlertSeverity.Warning;
-                Color borderColor = isWarning ? FallbackOrangeBorderColor : FallbackRedBorderColor;
-                Color fillColor = isWarning ? FallbackOrangeFillColor : FallbackRedFillColor;
-
-                g.SetScale(1f, 1f);
-                g.SetXY(0f, 0f);
-                g.SetSize(w, h);
-                g.shape.DrawRoundRect(
-                    fallbackBorder,
-                    borderColor,
-                    fillColor,
-                    fallbackCorner,
-                    fallbackCorner,
-                    fallbackCorner,
-                    fallbackCorner);
+                DrawFallbackGraph(entry, g, desiredSeverity, w, h, fallbackBorder, fallbackCorner);
             }
 
+            EnsureOverlayTopAndVisible(entry);
+        }
+
+        private static void DegradeEntryToFallbackGraph(
+            OverlayEntry entry,
+            AlertSeverity desiredSeverity,
+            float w,
+            float h,
+            float fallbackBorder,
+            float fallbackCorner)
+        {
+            string overlayName = entry.Overlay != null ? entry.Overlay.name : CardOverlayName;
+            DisposeOverlayEntry(entry);
+
+            GGraph g = new GGraph();
+            g.name = overlayName;
+            g.touchable = false;
+            g.visible = true;
+            entry.Host.AddChild(g);
+
+            entry.Overlay = g;
+            entry.UsingGlowTexture = false;
+            DrawFallbackGraph(entry, g, desiredSeverity, w, h, fallbackBorder, fallbackCorner);
+        }
+
+        private static void DrawFallbackGraph(
+            OverlayEntry entry,
+            GGraph g,
+            AlertSeverity desiredSeverity,
+            float w,
+            float h,
+            float fallbackBorder,
+            float fallbackCorner)
+        {
+            entry.LastW = w;
+            entry.LastH = h;
+            entry.AppliedSeverity = desiredSeverity;
+
+            bool isWarning = desiredSeverity == AlertSeverity.Warning;
+            Color borderColor = isWarning ? FallbackOrangeBorderColor : FallbackRedBorderColor;
+            Color fillColor = isWarning ? FallbackOrangeFillColor : FallbackRedFillColor;
+
+            g.SetScale(1f, 1f);
+            g.SetXY(0f, 0f);
+            g.SetSize(w, h);
+            g.shape.DrawRoundRect(
+                fallbackBorder,
+                borderColor,
+                fillColor,
+                fallbackCorner,
+                fallbackCorner,
+                fallbackCorner,
+                fallbackCorner);
+        }
+
+        private static void EnsureOverlayTopAndVisible(OverlayEntry entry)
+        {
             // 保持位于父组件顶层，防止游戏重绘卡面时压住预警层
             int topIndex = entry.Host.numChildren - 1;
             if (topIndex >= 0 && entry.Host.GetChildIndex(entry.Overlay) != topIndex)
@@ -546,6 +683,10 @@ namespace DyingMessageMod
             if (entry == null || entry.Overlay == null || entry.Overlay.isDisposed)
                 return;
 
+            if (entry.Overlay is GImage img)
+            {
+                img.texture = null;
+            }
             entry.Overlay.RemoveFromParent();
             entry.Overlay.Dispose();
         }

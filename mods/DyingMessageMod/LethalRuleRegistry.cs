@@ -206,11 +206,82 @@ namespace DyingMessageMod
     }
 
     /// <summary>
-    /// 当前版本全量审计后的默认规则注册表（表 A + 表 A-地格 + 表 B）。
-    /// 后续新增畸变、卡牌、筹码、地格陷阱或承伤 Buff 时只需在此追加声明条目，无需改动评估内核与 UI 代码。
+    /// 全局事件生效的对局模式掩码（对齐 Event.bin GalleryShowMode）。
+    /// </summary>
+    [Flags]
+    public enum MatchModeMask
+    {
+        None = 0,
+        Pvp = 1 << 0,
+        Pve = 1 << 1,
+        All = Pvp | Pve,
+    }
+
+    /// <summary>
+    /// 全局事件的伤害/扣血作用范围。
+    /// </summary>
+    public enum GlobalEventTargetScope
+    {
+        /// <summary>
+        /// 场上所有存活角色（如 30006 食品安全 1 伤、30009 天崩地裂 2 伤）。
+        /// </summary>
+        AllAliveHeroes = 0,
+
+        /// <summary>
+        /// 全场生命值最高的存活角色（如 30206 取长补短 4 伤）。
+        /// </summary>
+        HighestHpAliveHeroes = 1,
+
+        /// <summary>
+        /// 将所有角色生命值设为 1（如 30020 人人平等：不致死，但 HP > 1 时会造成实际掉血）。
+        /// </summary>
+        SetAllHpToOne = 2,
+    }
+
+    /// <summary>
+    /// 表 A-事件：声明式全局随机事件危害规则（用于侦探主动技「麻烦制造者」10201/10202 风险预警与二选一弹窗精准高亮）。
+    /// </summary>
+    public sealed class GlobalEventHazardRule
+    {
+        public readonly string Key;
+        public readonly int EventId;
+        public readonly GlobalEventTargetScope TargetScope;
+        public readonly int BaseDamage;
+        public readonly DamageChannel Channel;
+        public readonly MatchModeMask Modes;
+
+        public GlobalEventHazardRule(
+            string key,
+            int eventId,
+            GlobalEventTargetScope targetScope,
+            int baseDamage,
+            DamageChannel channel,
+            MatchModeMask modes)
+        {
+            Key = key;
+            EventId = eventId;
+            TargetScope = targetScope;
+            BaseDamage = baseDamage;
+            Channel = channel;
+            Modes = modes;
+        }
+    }
+
+    /// <summary>
+    /// 当前版本全量审计后的默认规则注册表（表 A + 表 A-地格 + 表 A-事件 + 表 B）。
+    /// 后续新增畸变、卡牌、筹码、地格陷阱、全局事件或承伤 Buff 时只需在此追加声明条目，无需改动评估内核与 UI 代码。
     /// </summary>
     public static class LethalRuleRegistry
     {
+        // 侦探主动技能与全局事件 ID 常量（均已从 Event.bin / Skill.bin 核验）
+        public const int SkillDetectiveEventSingleId = 10201; // 芬妮·麻烦制造者（未突破）：本回合停留后额外触发 1 次随机事件
+        public const int SkillDetectiveEventChooseId = 10202; // 芬妮·麻烦制造者（突破）：从 2 个随机事件中选择 1 个立刻发动
+
+        public const int EventFoodPoisonId = 30006;           // 食品安全（PVP/PVE）：所有角色立即受到 1 点伤害
+        public const int EventEarthquakeId = 30009;           // 天崩地裂（PVP/PVE）：所有角色受到 2 点伤害
+        public const int EventEqualityId = 30020;             // 人人平等（PVP）：所有角色生命值变为 1 点，下次受到伤害 -10
+        public const int EventBalanceHpId = 30206;            // 取长补短（PVE）：生命值最低者回 4，生命值最高者受 4 点伤害
+
         // 动态地格陷阱 Summon / LandBuff ID 常量（均已从 GameData_CN 核验，排除原生 LandType 地块）
         public const int SummonBombExpertId = 2002;       // 爆破专家（卡牌 20018）：停留受 3 点伤害
         public const int LandBuffBombExpertId = 200201;
@@ -472,10 +543,69 @@ namespace DyingMessageMod
             new DamageModifierRule("skill_sherry_hanna_guard", RuleSourceKind.SherryHannaProximity, SkillBestFriendGuardId, BuffBestFriendGuardId, DamageModifierOp.Sub, 1, DamageChannelMask.DirectAndTrap, scaleByStack: false, consumeOnHit: false, minDamageAfterSub: 0),
         };
 
+        public static readonly GlobalEventHazardRule[] DefaultGlobalEventRules = new GlobalEventHazardRule[]
+        {
+            new GlobalEventHazardRule(
+                key: "event_food_poison",
+                eventId: EventFoodPoisonId,
+                targetScope: GlobalEventTargetScope.AllAliveHeroes,
+                baseDamage: 1,
+                channel: DamageChannel.DirectDamage,
+                modes: MatchModeMask.All),
+
+            new GlobalEventHazardRule(
+                key: "event_earthquake",
+                eventId: EventEarthquakeId,
+                targetScope: GlobalEventTargetScope.AllAliveHeroes,
+                baseDamage: 2,
+                channel: DamageChannel.DirectDamage,
+                modes: MatchModeMask.All),
+
+            new GlobalEventHazardRule(
+                key: "event_balance_hp",
+                eventId: EventBalanceHpId,
+                targetScope: GlobalEventTargetScope.HighestHpAliveHeroes,
+                baseDamage: 4,
+                channel: DamageChannel.DirectDamage,
+                modes: MatchModeMask.Pve),
+
+            new GlobalEventHazardRule(
+                key: "event_equality",
+                eventId: EventEqualityId,
+                targetScope: GlobalEventTargetScope.SetAllHpToOne,
+                baseDamage: 0,
+                channel: DamageChannel.HpLoss,
+                modes: MatchModeMask.Pvp),
+        };
+
+        public static bool IsRandomEventActiveSkill(int skillId)
+        {
+            return skillId == SkillDetectiveEventSingleId || skillId == SkillDetectiveEventChooseId;
+        }
+
+        public static GlobalEventHazardRule TryMatchGlobalEventRule(
+            int eventId,
+            IReadOnlyList<GlobalEventHazardRule> rules)
+        {
+            if (eventId <= 0 || rules == null)
+                return null;
+
+            for (int i = 0; i < rules.Count; i++)
+            {
+                GlobalEventHazardRule r = rules[i];
+                if (r != null && r.EventId == eventId)
+                    return r;
+            }
+            return null;
+        }
+
         public static bool HasActiveSkillHazardRule(int skillId)
         {
             if (skillId <= 0)
                 return false;
+
+            if (IsRandomEventActiveSkill(skillId))
+                return true;
 
             for (int i = 0; i < DefaultHazardRules.Length; i++)
             {

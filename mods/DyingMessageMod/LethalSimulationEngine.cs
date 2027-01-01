@@ -86,6 +86,26 @@ namespace DyingMessageMod
     }
 
     /// <summary>
+    /// 己方存活角色（本机或同队存活队友）的完整承伤快照，用于全局事件（如侦探主动技能事件池与二选一弹窗）的多人精准演算。
+    /// </summary>
+    public sealed class AllyCombatSnapshot
+    {
+        public long PlayerId;
+        public int HeroId;
+        public bool IsSelf;
+        public int Hp;
+        public int MaxHp;
+        public bool IsLockHp;
+        public int MarkCount;
+        public int EnergyNum;
+        public bool SherryHannaProtectionActive;
+
+        public readonly HashSet<int> RelicIds = new HashSet<int>();
+        public readonly HashSet<int> PassiveSkillIds = new HashSet<int>();
+        public readonly List<BuffInstanceSnapshot> Buffs = new List<BuffInstanceSnapshot>();
+    }
+
+    /// <summary>
     /// 局内风险评估输入快照（零 Unity 依赖，便于纯逻辑单元测试）。
     /// </summary>
     public sealed class MatchRiskSnapshot
@@ -100,6 +120,8 @@ namespace DyingMessageMod
         public int SelfActiveSkillId;
         public bool SelfActiveSkillUsable;
         public bool IsMyTurn;
+        public bool IsPveMatch = true;
+        public int BoardMaxAliveHeroHp;
         public bool SherryHannaProtectionActive;
 
         public readonly HashSet<int> ActiveMutatorIds = new HashSet<int>();
@@ -108,7 +130,9 @@ namespace DyingMessageMod
         public readonly List<BuffInstanceSnapshot> SelfBuffs = new List<BuffInstanceSnapshot>();
         public readonly List<HandCardSnapshot> HandCards = new List<HandCardSnapshot>();
         public readonly List<TeammateUnitSnapshot> Teammates = new List<TeammateUnitSnapshot>();
+        public readonly List<AllyCombatSnapshot> AllyUnits = new List<AllyCombatSnapshot>();
         public readonly List<LandTrapInstanceSnapshot> LandTraps = new List<LandTrapInstanceSnapshot>();
+        public readonly List<int> EventChoiceCandidateIds = new List<int>();
     }
 
     /// <summary>
@@ -169,6 +193,7 @@ namespace DyingMessageMod
         public readonly HashSet<long> WarningTeammateIds = new HashSet<long>();
         public readonly HashSet<int> LethalLandIds = new HashSet<int>();
         public readonly HashSet<int> WarningLandIds = new HashSet<int>();
+        public readonly Dictionary<int, AlertSeverity> EventChoiceIndexSeverities = new Dictionary<int, AlertSeverity>();
         public bool IsActiveSkillLethal;
         public bool IsActiveSkillWarning;
 
@@ -180,6 +205,25 @@ namespace DyingMessageMod
         public bool HasAnyCardAlerts => LethalCardGuids.Count > 0 || WarningCardGuids.Count > 0;
         public bool HasAnyTeammateAlerts => LethalTeammateIds.Count > 0 || WarningTeammateIds.Count > 0;
         public bool HasAnyLandAlerts => LethalLandIds.Count > 0 || WarningLandIds.Count > 0;
+        public bool HasAnyEventChoiceAlerts => EventChoiceIndexSeverities.Count > 0;
+
+        public AlertSeverity GetEventChoiceSeverity(int index)
+        {
+            return EventChoiceIndexSeverities.TryGetValue(index, out AlertSeverity sev)
+                ? sev
+                : AlertSeverity.None;
+        }
+
+        public void RecordEventChoice(int index, AlertSeverity severity)
+        {
+            if (index < 0 || severity == AlertSeverity.None)
+                return;
+
+            if (!EventChoiceIndexSeverities.TryGetValue(index, out AlertSeverity existing) || severity > existing)
+            {
+                EventChoiceIndexSeverities[index] = severity;
+            }
+        }
 
         public AlertSeverity GetCardSeverity(int guid)
         {
@@ -268,6 +312,7 @@ namespace DyingMessageMod
             WarningTeammateIds.Clear();
             LethalLandIds.Clear();
             WarningLandIds.Clear();
+            EventChoiceIndexSeverities.Clear();
             IsActiveSkillLethal = false;
             IsActiveSkillWarning = false;
         }
@@ -338,7 +383,8 @@ namespace DyingMessageMod
                 options,
                 LethalRuleRegistry.DefaultHazardRules,
                 LethalRuleRegistry.DefaultModifierRules,
-                LethalRuleRegistry.DefaultLandHazardRules);
+                LethalRuleRegistry.DefaultLandHazardRules,
+                LethalRuleRegistry.DefaultGlobalEventRules);
         }
 
         public static LethalEvaluationResult Evaluate(
@@ -352,7 +398,8 @@ namespace DyingMessageMod
                 options,
                 hazardRules,
                 modifierRules,
-                LethalRuleRegistry.DefaultLandHazardRules);
+                LethalRuleRegistry.DefaultLandHazardRules,
+                LethalRuleRegistry.DefaultGlobalEventRules);
         }
 
         public static LethalEvaluationResult Evaluate(
@@ -362,6 +409,23 @@ namespace DyingMessageMod
             IReadOnlyList<DamageModifierRule> modifierRules,
             IReadOnlyList<LandHazardRule> landHazardRules)
         {
+            return Evaluate(
+                snapshot,
+                options,
+                hazardRules,
+                modifierRules,
+                landHazardRules,
+                LethalRuleRegistry.DefaultGlobalEventRules);
+        }
+
+        public static LethalEvaluationResult Evaluate(
+            MatchRiskSnapshot snapshot,
+            EvaluationOptions options,
+            IReadOnlyList<HazardRule> hazardRules,
+            IReadOnlyList<DamageModifierRule> modifierRules,
+            IReadOnlyList<LandHazardRule> landHazardRules,
+            IReadOnlyList<GlobalEventHazardRule> globalEventRules)
+        {
             LethalEvaluationResult result = new LethalEvaluationResult();
             if (snapshot == null || snapshot.SelfHp <= 0)
                 return result;
@@ -370,16 +434,22 @@ namespace DyingMessageMod
                 return result;
 
             List<ActiveModifierInstance> activeModifiers = CollectActiveModifiers(snapshot, modifierRules);
+            bool selfHasPreventDeath = HasPreventDeath(activeModifiers);
 
-            // 若存在全局锁血（PreventDeath）且未开启扣血橙色警告，则任何触发源均不会致死，可直接返回；
-            // 若开启了扣血橙色警告，仍需跑完伤害模拟以判定是否发生实际净掉血（如 5 血锁血掉到 1 血亮橙，1 血锁血不掉血不亮）
-            if (HasPreventDeath(activeModifiers) && !options.EnableDamageWarning)
+            // 仅当本机锁血、未开扣血警告、且不存在需多人演算的侦探随机事件风险时才可早退
+            bool needsTeamEventEvaluation = options.EnableSkillRed &&
+                globalEventRules != null &&
+                globalEventRules.Count > 0 &&
+                ((snapshot.SelfActiveSkillUsable && LethalRuleRegistry.IsRandomEventActiveSkill(snapshot.SelfActiveSkillId)) ||
+                 snapshot.EventChoiceCandidateIds.Count > 0);
+
+            if (selfHasPreventDeath && !options.EnableDamageWarning && !needsTeamEventEvaluation)
                 return result;
 
             OnHitDerivedContext onHitCtx = BuildOnHitDerivedContext(snapshot);
 
             // 1) 评估每张手牌（先汇总全局用效果牌 BeforeAction 伤害，再附加该卡自身 OnAction 伤害）
-            if (options.EnableCardRed && snapshot.HandCards.Count > 0)
+            if ((!selfHasPreventDeath || options.EnableDamageWarning) && options.EnableCardRed && snapshot.HandCards.Count > 0)
             {
                 List<DamageEvent> globalEffectCardEvents = CollectActiveHazardEvents(
                     snapshot,
@@ -427,7 +497,8 @@ namespace DyingMessageMod
             }
 
             // 2) 评估棋盘存活队友（如「抢断」经过队友扣血）
-            if (options.EnableTeammateRed &&
+            if ((!selfHasPreventDeath || options.EnableDamageWarning) &&
+                options.EnableTeammateRed &&
                 snapshot.Teammates.Count > 0 &&
                 (!options.TeammateRedOnlyOnMyTurn || snapshot.IsMyTurn))
             {
@@ -463,35 +534,63 @@ namespace DyingMessageMod
                 }
             }
 
-            // 3) 评估本机主动技能按钮（如「嘬你一口」）
+            // 3) 评估本机主动技能按钮（确定自伤技如「嘬你一口」+ 侦探随机事件技 10201/10202 斩杀线橙色预警）
             if (options.EnableSkillRed &&
                 snapshot.SelfActiveSkillId > 0 &&
                 snapshot.SelfActiveSkillUsable)
             {
-                List<DamageEvent> skillEvents = CollectActiveHazardEvents(
-                    snapshot,
-                    hazardRules,
-                    HazardTargetKind.ActiveSkillButton,
-                    cardId: 0);
-
-                if (skillEvents.Count > 0)
+                if (!selfHasPreventDeath || options.EnableDamageWarning)
                 {
-                    SortEventsByTiming(skillEvents);
-                    SurvivalSimulationOutcome outcome = SimulateDamageSequence(
-                        snapshot.SelfHp,
-                        snapshot.SelfIsLockHp,
-                        snapshot.SelfEnergyNum,
-                        activeModifiers,
-                        skillEvents,
-                        onHitCtx);
+                    List<DamageEvent> skillEvents = CollectActiveHazardEvents(
+                        snapshot,
+                        hazardRules,
+                        HazardTargetKind.ActiveSkillButton,
+                        cardId: 0);
 
-                    AlertSeverity severity = ResolveSeverity(snapshot.SelfHp, outcome, options);
-                    result.RecordActiveSkill(severity);
+                    if (skillEvents.Count > 0)
+                    {
+                        SortEventsByTiming(skillEvents);
+                        SurvivalSimulationOutcome outcome = SimulateDamageSequence(
+                            snapshot.SelfHp,
+                            snapshot.SelfIsLockHp,
+                            snapshot.SelfEnergyNum,
+                            activeModifiers,
+                            skillEvents,
+                            onHitCtx);
+
+                        AlertSeverity severity = ResolveSeverity(snapshot.SelfHp, outcome, options);
+                        result.RecordActiveSkill(severity);
+                    }
+                }
+
+                // 侦探主动技（10201 停留额外事件 / 10202 突破事件二选一）：
+                // 仅当当前模式事件池中存在“会使本机或任意存活队友直接阵亡”的即伤事件时，按钮亮橙色预警（防满血期常亮噪点）
+                if (options.EnableDamageWarning &&
+                    !result.IsActiveSkillLethal &&
+                    globalEventRules != null &&
+                    globalEventRules.Count > 0 &&
+                    LethalRuleRegistry.IsRandomEventActiveSkill(snapshot.SelfActiveSkillId))
+                {
+                    if (HasAnyPoolEventLethalToAllies(snapshot, modifierRules, globalEventRules))
+                    {
+                        result.RecordActiveSkill(AlertSeverity.Warning);
+                    }
                 }
             }
 
+            // 3.5) 评估侦探突破二选一弹窗（LandEventWindow.list_Event）中的具体候选事件卡：
+            // 选项已知且后果确定 -> 致死自己或队友亮红（优先），不致死但造成实际掉高亮橙
+            if (options.EnableSkillRed &&
+                snapshot.EventChoiceCandidateIds.Count > 0 &&
+                globalEventRules != null &&
+                globalEventRules.Count > 0)
+            {
+                EvaluateEventChoiceCandidates(snapshot, options, modifierRules, globalEventRules, result);
+            }
+
             // 4) 评估棋盘动态陷阱地块（仅动态放置/生成的谜之物体、爆破专家、雷云、毒雾、敌方影子等，排除地图原生 LandType 地块）
-            if (options.EnableTrapLandRed &&
+            if ((!selfHasPreventDeath || options.EnableDamageWarning) &&
+                options.EnableTrapLandRed &&
                 snapshot.LandTraps.Count > 0 &&
                 landHazardRules != null &&
                 landHazardRules.Count > 0 &&
@@ -573,6 +672,197 @@ namespace DyingMessageMod
                 return AlertSeverity.Warning;
 
             return AlertSeverity.None;
+        }
+
+        private static bool HasAnyPoolEventLethalToAllies(
+            MatchRiskSnapshot snapshot,
+            IReadOnlyList<DamageModifierRule> modifierRules,
+            IReadOnlyList<GlobalEventHazardRule> globalEventRules)
+        {
+            MatchModeMask modeFlag = snapshot.IsPveMatch ? MatchModeMask.Pve : MatchModeMask.Pvp;
+            List<AllyCombatSnapshot> allies = ResolveEvaluatedAllies(snapshot);
+            if (allies.Count == 0)
+                return false;
+
+            int boardMaxHp = ResolveBoardMaxAliveHeroHp(snapshot, allies);
+
+            for (int i = 0; i < globalEventRules.Count; i++)
+            {
+                GlobalEventHazardRule rule = globalEventRules[i];
+                if (rule == null || (rule.Modes & modeFlag) == 0)
+                    continue;
+                if (rule.TargetScope == GlobalEventTargetScope.SetAllHpToOne || rule.BaseDamage <= 0)
+                    continue;
+
+                EvaluateSingleGlobalEventAgainstAllies(rule, allies, boardMaxHp, modifierRules, out bool anyLethal, out _);
+                if (anyLethal)
+                    return true;
+            }
+
+            return false;
+        }
+
+        private static void EvaluateEventChoiceCandidates(
+            MatchRiskSnapshot snapshot,
+            EvaluationOptions options,
+            IReadOnlyList<DamageModifierRule> modifierRules,
+            IReadOnlyList<GlobalEventHazardRule> globalEventRules,
+            LethalEvaluationResult result)
+        {
+            List<AllyCombatSnapshot> allies = ResolveEvaluatedAllies(snapshot);
+            if (allies.Count == 0)
+                return;
+
+            int boardMaxHp = ResolveBoardMaxAliveHeroHp(snapshot, allies);
+
+            for (int i = 0; i < snapshot.EventChoiceCandidateIds.Count; i++)
+            {
+                int eventId = snapshot.EventChoiceCandidateIds[i];
+                GlobalEventHazardRule rule = LethalRuleRegistry.TryMatchGlobalEventRule(eventId, globalEventRules);
+                if (rule == null)
+                    continue;
+
+                EvaluateSingleGlobalEventAgainstAllies(rule, allies, boardMaxHp, modifierRules, out bool anyLethal, out bool anyHpLost);
+                if (options.EnableLethalRed && anyLethal)
+                {
+                    result.RecordEventChoice(i, AlertSeverity.Lethal);
+                }
+                else if (options.EnableDamageWarning && (anyLethal || anyHpLost))
+                {
+                    result.RecordEventChoice(i, AlertSeverity.Warning);
+                }
+            }
+        }
+
+        private static void EvaluateSingleGlobalEventAgainstAllies(
+            GlobalEventHazardRule rule,
+            List<AllyCombatSnapshot> allies,
+            int boardMaxHp,
+            IReadOnlyList<DamageModifierRule> modifierRules,
+            out bool anyLethal,
+            out bool anyHpLost)
+        {
+            anyLethal = false;
+            anyHpLost = false;
+
+            if (rule == null || allies == null || allies.Count == 0)
+                return;
+
+            if (rule.TargetScope == GlobalEventTargetScope.SetAllHpToOne)
+            {
+                for (int i = 0; i < allies.Count; i++)
+                {
+                    AllyCombatSnapshot ally = allies[i];
+                    if (ally != null && ally.Hp > 1)
+                    {
+                        anyHpLost = true;
+                        break;
+                    }
+                }
+                return;
+            }
+
+            if (rule.BaseDamage <= 0)
+                return;
+
+            DamageEvent[] evs = new DamageEvent[]
+            {
+                new DamageEvent(rule.BaseDamage, rule.Channel, HazardTiming.OnAction),
+            };
+
+            for (int i = 0; i < allies.Count; i++)
+            {
+                AllyCombatSnapshot ally = allies[i];
+                if (ally == null || ally.Hp <= 0)
+                    continue;
+
+                if (rule.TargetScope == GlobalEventTargetScope.HighestHpAliveHeroes &&
+                    (boardMaxHp <= 0 || ally.Hp < boardMaxHp))
+                {
+                    continue;
+                }
+
+                List<ActiveModifierInstance> allyMods = CollectActiveModifiersForUnit(
+                    ally.IsLockHp,
+                    ally.MarkCount,
+                    ally.SherryHannaProtectionActive,
+                    ally.RelicIds,
+                    ally.PassiveSkillIds,
+                    ally.Buffs,
+                    modifierRules);
+
+                OnHitDerivedContext allyOnHit = new OnHitDerivedContext
+                {
+                    MaxHp = ally.MaxHp,
+                    HasSnakeDollRelic = ally.RelicIds.Contains(LethalRuleRegistry.RelicSnakeDollId),
+                    HasSwampKingPassive = ally.PassiveSkillIds.Contains(LethalRuleRegistry.SkillSwampKingId),
+                    HasWhetstoneRelic = ally.RelicIds.Contains(LethalRuleRegistry.RelicWhetstoneId),
+                    WhetstoneAlreadyActive = HasActiveBuff(ally.Buffs, LethalRuleRegistry.BuffWhetstoneActiveId),
+                };
+
+                SurvivalSimulationOutcome outcome = SimulateDamageSequence(
+                    ally.Hp,
+                    ally.IsLockHp,
+                    ally.EnergyNum,
+                    allyMods,
+                    evs,
+                    allyOnHit);
+
+                if (outcome.IsLethal)
+                {
+                    anyLethal = true;
+                    anyHpLost = true;
+                    return;
+                }
+
+                if ((ally.Hp - outcome.RemainingHp) > 0)
+                {
+                    anyHpLost = true;
+                }
+            }
+        }
+
+        private static List<AllyCombatSnapshot> ResolveEvaluatedAllies(MatchRiskSnapshot snapshot)
+        {
+            if (snapshot.AllyUnits.Count > 0)
+                return snapshot.AllyUnits;
+
+            // 兼容仅填充 Self* 字段的旧快照/单测：自动构造本机单人列表
+            List<AllyCombatSnapshot> fallback = new List<AllyCombatSnapshot>(1);
+            if (snapshot.SelfHp > 0)
+            {
+                AllyCombatSnapshot self = new AllyCombatSnapshot
+                {
+                    PlayerId = snapshot.SelfPlayerId,
+                    HeroId = snapshot.SelfHeroId,
+                    IsSelf = true,
+                    Hp = snapshot.SelfHp,
+                    MaxHp = snapshot.SelfMaxHp,
+                    IsLockHp = snapshot.SelfIsLockHp,
+                    MarkCount = snapshot.SelfMarkCount,
+                    EnergyNum = snapshot.SelfEnergyNum,
+                    SherryHannaProtectionActive = snapshot.SherryHannaProtectionActive,
+                };
+                foreach (int r in snapshot.SelfRelicIds) self.RelicIds.Add(r);
+                foreach (int p in snapshot.SelfPassiveSkillIds) self.PassiveSkillIds.Add(p);
+                for (int i = 0; i < snapshot.SelfBuffs.Count; i++) self.Buffs.Add(snapshot.SelfBuffs[i]);
+                fallback.Add(self);
+            }
+            return fallback;
+        }
+
+        private static int ResolveBoardMaxAliveHeroHp(MatchRiskSnapshot snapshot, List<AllyCombatSnapshot> allies)
+        {
+            int maxHp = snapshot.BoardMaxAliveHeroHp;
+            for (int i = 0; i < allies.Count; i++)
+            {
+                AllyCombatSnapshot ally = allies[i];
+                if (ally != null && ally.Hp > maxHp)
+                {
+                    maxHp = ally.Hp;
+                }
+            }
+            return maxHp;
         }
 
         private static OnHitDerivedContext BuildOnHitDerivedContext(MatchRiskSnapshot snapshot)
@@ -779,6 +1069,25 @@ namespace DyingMessageMod
             MatchRiskSnapshot snapshot,
             IReadOnlyList<DamageModifierRule> rules)
         {
+            return CollectActiveModifiersForUnit(
+                snapshot.SelfIsLockHp,
+                snapshot.SelfMarkCount,
+                snapshot.SherryHannaProtectionActive,
+                snapshot.SelfRelicIds,
+                snapshot.SelfPassiveSkillIds,
+                snapshot.SelfBuffs,
+                rules);
+        }
+
+        private static List<ActiveModifierInstance> CollectActiveModifiersForUnit(
+            bool isLockHp,
+            int markCount,
+            bool sherryHannaProtectionActive,
+            HashSet<int> relicIds,
+            HashSet<int> passiveSkillIds,
+            List<BuffInstanceSnapshot> buffs,
+            IReadOnlyList<DamageModifierRule> rules)
+        {
             List<ActiveModifierInstance> list = new List<ActiveModifierInstance>(8);
             if (rules == null || rules.Count == 0)
                 return list;
@@ -797,7 +1106,7 @@ namespace DyingMessageMod
                 switch (rule.SourceKind)
                 {
                     case RuleSourceKind.PropertyLockHp:
-                        if (snapshot.SelfIsLockHp || HasActiveBuff(snapshot.SelfBuffs, rule.AltBuffId))
+                        if (isLockHp || HasActiveBuff(buffs, rule.AltBuffId))
                         {
                             matchedNonConsumableKeys.Add(rule.Key);
                             list.Add(MakeModifier(rule, rule.Value));
@@ -805,7 +1114,7 @@ namespace DyingMessageMod
                         break;
 
                     case RuleSourceKind.PropertyMark:
-                        if (snapshot.SelfMarkCount > 0 || HasActiveBuff(snapshot.SelfBuffs, rule.AltBuffId))
+                        if (markCount > 0 || HasActiveBuff(buffs, rule.AltBuffId))
                         {
                             matchedNonConsumableKeys.Add(rule.Key);
                             list.Add(MakeModifier(rule, rule.Value));
@@ -813,8 +1122,8 @@ namespace DyingMessageMod
                         break;
 
                     case RuleSourceKind.SkillPassive:
-                        if (snapshot.SelfPassiveSkillIds.Contains(rule.SourceId) ||
-                            HasActiveBuff(snapshot.SelfBuffs, rule.AltBuffId))
+                        if ((passiveSkillIds != null && passiveSkillIds.Contains(rule.SourceId)) ||
+                            HasActiveBuff(buffs, rule.AltBuffId))
                         {
                             matchedNonConsumableKeys.Add(rule.Key);
                             list.Add(MakeModifier(rule, rule.Value));
@@ -822,8 +1131,8 @@ namespace DyingMessageMod
                         break;
 
                     case RuleSourceKind.Relic:
-                        if (snapshot.SelfRelicIds.Contains(rule.SourceId) ||
-                            HasActiveBuff(snapshot.SelfBuffs, rule.AltBuffId))
+                        if ((relicIds != null && relicIds.Contains(rule.SourceId)) ||
+                            HasActiveBuff(buffs, rule.AltBuffId))
                         {
                             matchedNonConsumableKeys.Add(rule.Key);
                             list.Add(MakeModifier(rule, rule.Value));
@@ -831,7 +1140,7 @@ namespace DyingMessageMod
                         break;
 
                     case RuleSourceKind.SherryHannaProximity:
-                        if (snapshot.SherryHannaProtectionActive)
+                        if (sherryHannaProtectionActive)
                         {
                             matchedNonConsumableKeys.Add(rule.Key);
                             list.Add(MakeModifier(rule, rule.Value));
@@ -839,12 +1148,15 @@ namespace DyingMessageMod
                         break;
 
                     case RuleSourceKind.HeroBuff:
+                        if (buffs == null)
+                            break;
+
                         if (rule.ConsumeOnHit)
                         {
                             // 一次性消耗型修正（如多层鼠鼠护盾/好运）：每个 Buff 实例独立加入消耗池
-                            for (int b = 0; b < snapshot.SelfBuffs.Count; b++)
+                            for (int b = 0; b < buffs.Count; b++)
                             {
-                                BuffInstanceSnapshot buff = snapshot.SelfBuffs[b];
+                                BuffInstanceSnapshot buff = buffs[b];
                                 if (buff == null || buff.DelayRound > 0 || buff.BuffId != rule.SourceId)
                                     continue;
                                 list.Add(MakeModifier(rule, rule.Value));
@@ -852,7 +1164,7 @@ namespace DyingMessageMod
                         }
                         else if (rule.ScaleByStack)
                         {
-                            int totalStacks = SumActiveBuffStacks(snapshot.SelfBuffs, rule.SourceId, rule.CountZeroProgressAsOne);
+                            int totalStacks = SumActiveBuffStacks(buffs, rule.SourceId, rule.CountZeroProgressAsOne);
                             if (totalStacks > 0)
                             {
                                 matchedNonConsumableKeys.Add(rule.Key);
@@ -861,7 +1173,7 @@ namespace DyingMessageMod
                         }
                         else
                         {
-                            if (HasActiveBuff(snapshot.SelfBuffs, rule.SourceId))
+                            if (HasActiveBuff(buffs, rule.SourceId))
                             {
                                 matchedNonConsumableKeys.Add(rule.Key);
                                 list.Add(MakeModifier(rule, rule.Value));
@@ -1052,6 +1364,17 @@ namespace DyingMessageMod
         ApplyWarning = 4,
     }
 
+    /// <summary>
+    /// 宿主 CharacterOutlineController 当前真实轮廓状态（用于捕获 Mark 悬停快进快出或其他系统接管引起的状态漂移）。
+    /// </summary>
+    public enum HostOutlineState
+    {
+        Inactive = 0,
+        ModWarning = 1,
+        ModLethal = 2,
+        ForeignColor = 3,
+    }
+
     public static class TeammateOutlinePolicy
     {
         public static OutlineSyncAction DecideSyncAction(
@@ -1079,6 +1402,27 @@ namespace DyingMessageMod
             bool outlineLoadInFlight,
             AlertSeverity appliedSeverity)
         {
+            HostOutlineState assumedHostState = !modOwnsOutline || appliedSeverity == AlertSeverity.None
+                ? HostOutlineState.Inactive
+                : (appliedSeverity == AlertSeverity.Lethal ? HostOutlineState.ModLethal : HostOutlineState.ModWarning);
+
+            return DecideSyncAction(
+                desiredSeverity,
+                nativeMarked,
+                externalModalYield,
+                modOwnsOutline,
+                outlineLoadInFlight,
+                assumedHostState);
+        }
+
+        public static OutlineSyncAction DecideSyncAction(
+            AlertSeverity desiredSeverity,
+            bool nativeMarked,
+            bool externalModalYield,
+            bool modOwnsOutline,
+            bool outlineLoadInFlight,
+            HostOutlineState hostState)
+        {
             if (nativeMarked)
             {
                 // 宿主 CharacterAnimator.Marked 已接管该角色轮廓（原版橙色），仅让权绝不误关
@@ -1088,12 +1432,11 @@ namespace DyingMessageMod
             if (externalModalYield)
             {
                 // Mark 模式开启（未悬停本角色）或选人/选怪窗打开时，主动清掉本 Mod 轮廓再让权，防止残留
-                return modOwnsOutline ? OutlineSyncAction.ClearOutline : OutlineSyncAction.None;
-            }
-
-            if (desiredSeverity == AlertSeverity.None)
-            {
-                return modOwnsOutline ? OutlineSyncAction.ClearOutline : OutlineSyncAction.None;
+                if (!modOwnsOutline)
+                    return OutlineSyncAction.None;
+                return hostState == HostOutlineState.ForeignColor || hostState == HostOutlineState.Inactive
+                    ? OutlineSyncAction.ReleaseOwnershipOnly
+                    : OutlineSyncAction.ClearOutline;
             }
 
             if (outlineLoadInFlight)
@@ -1102,7 +1445,27 @@ namespace DyingMessageMod
                 return OutlineSyncAction.None;
             }
 
-            if (modOwnsOutline && appliedSeverity == desiredSeverity)
+            // 宿主当前已被其他系统/Mod 覆写为非本 Mod 色值时，持续按字段级所有权让权，绝不强行抢写或误清
+            if (hostState == HostOutlineState.ForeignColor)
+            {
+                return modOwnsOutline ? OutlineSyncAction.ReleaseOwnershipOnly : OutlineSyncAction.None;
+            }
+
+            if (desiredSeverity == AlertSeverity.None)
+            {
+                if (!modOwnsOutline)
+                    return OutlineSyncAction.None;
+                return hostState == HostOutlineState.Inactive
+                    ? OutlineSyncAction.ReleaseOwnershipOnly
+                    : OutlineSyncAction.ClearOutline;
+            }
+
+            AlertSeverity effectiveHostSeverity =
+                hostState == HostOutlineState.ModLethal ? AlertSeverity.Lethal :
+                hostState == HostOutlineState.ModWarning ? AlertSeverity.Warning :
+                AlertSeverity.None;
+
+            if (modOwnsOutline && effectiveHostSeverity == desiredSeverity)
                 return OutlineSyncAction.None;
 
             return desiredSeverity == AlertSeverity.Lethal

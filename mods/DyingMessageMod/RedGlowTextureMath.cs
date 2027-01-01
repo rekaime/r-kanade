@@ -19,7 +19,7 @@ namespace DyingMessageMod
 
         public const float DefaultStrokeHalfWidth = 1.05f;      // ~2.1px 明确边界细 outline
         public const float DefaultInnerFillAlpha = 0.22f;       // 红色致死级：内层克制半透明遮罩
-        public const float DefaultWarningInnerFillAlpha = 0.17f;// 橙色警告级：内层略更轻透以体现分级
+        public const float DefaultWarningInnerFillAlpha = 0.09f;// 橙色警告级：内层轻透暖罩（补偿橙色高明度，突出外围三层橙框）
         public const float DefaultOuterGlowStrength = 1.00f;    // 外层分层 shadow 总强度倍率
 
         private readonly struct GlowPalette
@@ -49,9 +49,9 @@ namespace DyingMessageMod
             nearR: 0.72f, nearG: 0.02f, nearB: 0.06f, nearPeakAlpha: 0.68f,
             outR: 1.00f, outG: 0.25f, outB: 0.23f, outlineAlpha: 0.82f);
 
-        // Warning / 扣血橙：同结构三层叠影（0.80 亮琥珀橙 outline + 深焦橙近影 + 暗褐橙远晕）
+        // Warning / 扣血橙：同结构三层叠影（0.80 亮琥珀橙 outline + 深焦橙近影 + 暗褐橙远晕，内罩更通透）
         private static readonly GlowPalette WarningOrangePalette = new GlowPalette(
-            innerR: 0.90f, innerG: 0.42f, innerB: 0.04f, innerDepthBoost: 0.06f,
+            innerR: 0.90f, innerG: 0.42f, innerB: 0.04f, innerDepthBoost: 0.03f,
             farR: 0.48f, farG: 0.16f, farB: 0.02f, farPeakAlpha: 0.28f,
             nearR: 0.74f, nearG: 0.27f, nearB: 0.02f, nearPeakAlpha: 0.64f,
             outR: 1.00f, outG: 0.62f, outB: 0.14f, outlineAlpha: 0.80f);

@@ -10,11 +10,19 @@
     "workUrl": "https://forge.hiynet.com/mods/DyingMessageMod",
     "repositoryUrl": "https://github.com/rekaime/r-kanade",
     "hostedOnForge": true,
-    "published": false
+    "published": true
   },
   "cover": "cover.png",
   "media": [],
   "changelog": [
+    {
+      "version": "1.1.0",
+      "notes": [
+        "补充了蒸蛋的技能预警",
+        "微调了框框",
+        "又啃了一口企鹅鹅"
+      ]
+    },
     {
       "version": "1.0.0",
       "notes": [

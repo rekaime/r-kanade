@@ -22,9 +22,9 @@ namespace DyingMessageMod
     }
 
     /// <summary>
-    /// 死亡讯息 v1.0.0：
+    /// 死亡讯息 v1.1.0：
     /// 通用触发源双级（扣血橙 Warning / 致死红 Error）纯色彩预警，红优先于橙；
-    /// 覆盖手牌效果牌/自伤牌、棋盘存活队友、自伤主动技能与动态地格陷阱，
+    /// 覆盖手牌效果牌/自伤牌、棋盘存活队友、自伤主动技能、侦探随机事件斩杀线与二选一弹窗及动态地格陷阱，
     /// 自动结算畸变组件、筹码、狂暴/标记/易伤、各类持续与一次性减伤护盾、陷阱免疫、锁血与安全气囊。
     /// </summary>
     public sealed class DyingMessageController : ModBase
@@ -39,6 +39,7 @@ namespace DyingMessageMod
 
         private readonly Action<SceneType> _onSceneTypeChanged;
         private readonly Action _onRecycleCard;
+        private readonly Action _onMarkSignalChanged;
         private readonly Action<bool, UIPanelType> _onReadyFight;
         private readonly Action<party.protocol.LandBuffsS2C, int, bool> _onLandBuffsS2C;
         private readonly Action<long, int, int> _onHeroHpChanged;
@@ -57,6 +58,7 @@ namespace DyingMessageMod
         private Core.Scene.SceneManager _subscribedSceneManager;
         private CardSignal _subscribedCardSignal;
         private FightSignal _subscribedFightSignal;
+        private Core.Mark.MarkSignal _subscribedMarkSignal;
         private IDisposable _landBuffsRpcSub;
         private bool _gameEventsHooked;
         private bool _inBattleScene;
@@ -66,7 +68,7 @@ namespace DyingMessageMod
         private bool _circuitBroken;
 
         public override string Name => "死亡讯息";
-        public override string Version => "1.0.0";
+        public override string Version => "1.1.0";
         public override string Author => "rekaime";
         public override string Description =>
             "隔壁家哥哥一滴血的时候吃汉堡，触发了畸变组件的效果牌扣血倒下了，你可千万别学他。";
@@ -75,6 +77,7 @@ namespace DyingMessageMod
         {
             _onSceneTypeChanged = OnSceneTypeChanged;
             _onRecycleCard = OnRecycleCard;
+            _onMarkSignalChanged = MarkDirty;
             _onReadyFight = OnReadyFight;
             _onLandBuffsS2C = OnLandBuffsS2C;
             _onHeroHpChanged = OnHeroHpChanged;
@@ -137,8 +140,8 @@ namespace DyingMessageMod
 
                 if (!_cfg.Enabled)
                 {
-                    DeactivateRuntimeHooks();
-                    ClearVisuals();
+                    // 停用总开关时完整释放自建 Texture2D / NTexture / Material / Mesh 与全部事件钩子（重开时无损懒重建）
+                    CleanupAll();
                     return;
                 }
 
@@ -178,7 +181,7 @@ namespace DyingMessageMod
             if (!_inBattleScene)
                 return;
 
-            if (_subscribedCardSignal == null || _subscribedFightSignal == null)
+            if (_subscribedCardSignal == null || _subscribedFightSignal == null || _subscribedMarkSignal == null)
             {
                 TrySubscribeCardAndFightSignals();
             }
@@ -256,7 +259,8 @@ namespace DyingMessageMod
             _cardPresenter.Sync(
                 frame.CardButtons,
                 result,
-                frame.SkillCom);
+                frame.SkillCom,
+                frame.EventChoiceButtons);
 
             _teammatePresenter?.Sync(
                 frame.TeammateCharacters,
@@ -384,10 +388,37 @@ namespace DyingMessageMod
                     }
                 }
             }
+
+            if (glm.communicate != null && glm.communicate.MarkSignal != null)
+            {
+                Core.Mark.MarkSignal ms = glm.communicate.MarkSignal;
+                if (!ReferenceEquals(_subscribedMarkSignal, ms))
+                {
+                    UnsubscribeMarkSignalOnly();
+                    ms.MarkEnter?.AddListener(_onMarkSignalChanged);
+                    ms.MarkExit?.AddListener(_onMarkSignalChanged);
+                    ms.MarkHoverEnter?.AddListener(_onMarkSignalChanged);
+                    ms.MarkHoverExit?.AddListener(_onMarkSignalChanged);
+                    _subscribedMarkSignal = ms;
+                }
+            }
+        }
+
+        private void UnsubscribeMarkSignalOnly()
+        {
+            if (_subscribedMarkSignal == null)
+                return;
+
+            try { _subscribedMarkSignal.MarkEnter?.RemoveListener(_onMarkSignalChanged); } catch { }
+            try { _subscribedMarkSignal.MarkExit?.RemoveListener(_onMarkSignalChanged); } catch { }
+            try { _subscribedMarkSignal.MarkHoverEnter?.RemoveListener(_onMarkSignalChanged); } catch { }
+            try { _subscribedMarkSignal.MarkHoverExit?.RemoveListener(_onMarkSignalChanged); } catch { }
+            _subscribedMarkSignal = null;
         }
 
         private void UnsubscribeCardAndFightSignals()
         {
+            UnsubscribeMarkSignalOnly();
             if (_subscribedCardSignal != null)
             {
                 try
@@ -523,7 +554,8 @@ namespace DyingMessageMod
 
             if (hideHandCard)
             {
-                _cardPresenter.ClearAll();
+                // 进入 PK 战斗立即清理手牌、棋盘队友轮廓与陷阱地块，避免 3D 轮廓后台空跑或 2D 框穿透 PK 界面
+                ClearVisuals();
             }
             else
             {

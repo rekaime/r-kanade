@@ -295,7 +295,7 @@ namespace DyingMessageMod
 
         private Material Resolve3DMaterial(AlertSeverity severity)
         {
-            return severity == AlertSeverity.Warning && _orange3DMaterial != null
+            return severity == AlertSeverity.Warning && IsUnityObjectAliveSafe(_orange3DMaterial)
                 ? _orange3DMaterial
                 : _red3DMaterial;
         }
@@ -339,7 +339,7 @@ namespace DyingMessageMod
             if (slot == null)
                 return;
 
-            if (slot.QuadGo != null)
+            if (!ReferenceEquals(slot.QuadGo, null))
             {
                 DestroyUnityObjectSafe(slot.QuadGo);
                 slot.QuadGo = null;
@@ -349,6 +349,7 @@ namespace DyingMessageMod
             {
                 if (!slot.FallbackImage.isDisposed)
                 {
+                    slot.FallbackImage.texture = null;
                     slot.FallbackImage.RemoveFromParent();
                     slot.FallbackImage.Dispose();
                 }
@@ -358,7 +359,7 @@ namespace DyingMessageMod
 
         private void DestroyContainersOnly()
         {
-            if (_rootGo != null)
+            if (!ReferenceEquals(_rootGo, null))
             {
                 DestroyUnityObjectSafe(_rootGo);
                 _rootGo = null;
@@ -719,8 +720,13 @@ namespace DyingMessageMod
         {
             BattleSceneController bsc = BattleSceneController.inst;
             if (bsc != null && bsc.mainCamera != null)
-                return bsc.mainCamera;
-            return Camera.main;
+            {
+                if (bsc.mainCamera.enabled && bsc.mainCamera.gameObject.activeInHierarchy)
+                    return bsc.mainCamera;
+                return null;
+            }
+            Camera main = Camera.main;
+            return main != null && main.enabled && main.gameObject.activeInHierarchy ? main : null;
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]

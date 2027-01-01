@@ -22,7 +22,7 @@ namespace DyingMessageMod
         public const float RingHalfWidth = 0.056f;
 
         public const float DefaultInnerFillAlpha = 0.30f;        // 致死红：圆盘内部红色半透明层
-        public const float DefaultWarningInnerFillAlpha = 0.24f; // 扣血橙：圆盘内部琥珀橙半透明层
+        public const float DefaultWarningInnerFillAlpha = 0.15f; // 扣血橙：圆盘内部轻透琥珀橙半透明层
         public const float DefaultOuterGlowStrength = 1.05f;     // 致死红：外侧柔和荧光强度
         public const float DefaultWarningOuterGlowStrength = 0.88f;
 
@@ -50,7 +50,7 @@ namespace DyingMessageMod
             ringR: 1.00f, ringGBase: 0.18f, ringGCore: 0.20f, ringBBase: 0.16f, ringBCore: 0.18f, ringAlpha: 0.96f);
 
         private static readonly RadialPalette WarningOrangePalette = new RadialPalette(
-            innerR: 0.94f, innerG: 0.46f, innerB: 0.05f, innerRimBoost: 0.18f,
+            innerR: 0.94f, innerG: 0.46f, innerB: 0.05f, innerRimBoost: 0.10f,
             outerR: 0.92f, outerG: 0.42f, outerB: 0.04f,
             ringR: 1.00f, ringGBase: 0.58f, ringGCore: 0.18f, ringBBase: 0.10f, ringBCore: 0.14f, ringAlpha: 0.92f);
 

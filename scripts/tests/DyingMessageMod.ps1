@@ -567,7 +567,175 @@ $wrInA   = Get-Alpha $warnRadBuf 64 64
 $warnTexOk = ($wcOuter -eq 0) -and ($wcFarA -ge 10) -and ($wcFarA -le 50) `
     -and ($wcNearA -gt $wcFarA) -and ($wcNearA -lt $wcRimA) `
     -and ($wcRimA -ge 195) -and ($wcRimA -le 230) -and ($wcRimR -ge 245) -and ($wcRimG -ge 135) -and ($wcRimG -le 185) `
-    -and ($wcInA -ge 35) -and ($wcInA -le 55) `
+    -and ($wcInA -ge 16) -and ($wcInA -le 32) `
     -and ($wrOuter -eq 0) -and ($wrRingA -ge 210) -and ($wrRingR -ge 245) -and ($wrRingG -ge 145) -and ($wrRingG -le 205) `
-    -and ($wrInA -ge 50) -and ($wrInA -le 76)
+    -and ($wrInA -ge 30) -and ($wrInA -le 48)
 Assert-True $warnTexOk "进阶23：橙色 Warning 三层叠影手牌框与地格圆形橙环 SDF 色值与外沿归零边界正确"
+
+# =====================================================================
+# v1.1 侦探主动技能（10201/10202）事件斩杀线与二选一弹窗关键边界 24~28
+# =====================================================================
+$allyType = $asm.GetType("DyingMessageMod.AllyCombatSnapshot")
+
+function Add-Ally {
+    param(
+        $Snap,
+        [long]$PlayerId,
+        [int]$Hp,
+        [int]$MaxHp = 10,
+        [bool]$IsSelf = $false,
+        [bool]$LockHp = $false,
+        [int]$Mark = 0,
+        [int]$Energy = 0,
+        [int[]]$BuffIds = @()
+    )
+    $a = [Activator]::CreateInstance($allyType)
+    $a.PlayerId = $PlayerId
+    $a.HeroId = 102
+    $a.IsSelf = $IsSelf
+    $a.Hp = $Hp
+    $a.MaxHp = $MaxHp
+    $a.IsLockHp = $LockHp
+    $a.MarkCount = $Mark
+    $a.EnergyNum = $Energy
+    foreach ($bid in $BuffIds) {
+        $a.Buffs.Add([Activator]::CreateInstance($buffType, @([int]$bid, [int]1, [int]0)))
+    }
+    $Snap.AllyUnits.Add($a)
+}
+
+# 边界 24：侦探按钮（10201/10202）满血不误亮、己方落入事件斩杀线亮橙（不亮红）、减伤/护盾/锁血扛住不误亮
+$s24Safe = New-Snapshot -Hp 10 -MaxHp 10 -ActiveSkillId 10202 -ActiveSkillUsable $true
+$s24Safe.IsPveMatch = $true
+Add-Ally -Snap $s24Safe -PlayerId 1001 -Hp 10 -IsSelf $true
+Add-Ally -Snap $s24Safe -PlayerId 2001 -Hp 6
+$r24Safe = $evalMethod.Invoke($null, @($s24Safe, $defaultOpt))
+
+$s24MateLow = New-Snapshot -Hp 10 -MaxHp 10 -ActiveSkillId 10201 -ActiveSkillUsable $true
+$s24MateLow.IsPveMatch = $true
+Add-Ally -Snap $s24MateLow -PlayerId 1001 -Hp 10 -IsSelf $true
+Add-Ally -Snap $s24MateLow -PlayerId 2001 -Hp 2   # 天崩地裂(30009) 2 伤斩杀队友
+$r24MateLow = $evalMethod.Invoke($null, @($s24MateLow, $defaultOpt))
+
+$s24Shielded = New-Snapshot -Hp 10 -MaxHp 10 -ActiveSkillId 10202 -ActiveSkillUsable $true
+$s24Shielded.IsPveMatch = $true
+Add-Ally -Snap $s24Shielded -PlayerId 1001 -Hp 10 -IsSelf $true
+Add-Ally -Snap $s24Shielded -PlayerId 2001 -Hp 2 -BuffIds @(8000001) # 圣剑守护 -2 伤 -> 扛住天崩地裂与食品安全
+$r24Shielded = $evalMethod.Invoke($null, @($s24Shielded, $defaultOpt))
+
+Assert-True ((-not $r24Safe.IsActiveSkillWarning) -and (-not $r24Safe.IsActiveSkillLethal) `
+    -and $r24MateLow.IsActiveSkillWarning -and (-not $r24MateLow.IsActiveSkillLethal) `
+    -and (-not $r24Shielded.IsActiveSkillWarning) -and (-not $r24Shielded.IsActiveSkillLethal)) "进阶24：侦探技能按钮满血不误亮、队友进事件斩杀线亮橙不亮红、减伤护盾扛住不误亮"
+
+# 边界 25：取长补短(30206, 仅PVE最高血4伤)：PVE己方最高4血触发按钮橙与弹窗红；PVP不含30206不触发；敌方血更高不误伤己方
+$s25PveBal = New-Snapshot -Hp 3 -MaxHp 10 -ActiveSkillId 10202 -ActiveSkillUsable $true
+$s25PveBal.IsPveMatch = $true
+Add-Ally -Snap $s25PveBal -PlayerId 1001 -Hp 3 -IsSelf $true
+Add-Ally -Snap $s25PveBal -PlayerId 2001 -Hp 4     # 全场最高血 4 血 -> 取长补短 4 伤致死
+[void]$s25PveBal.EventChoiceCandidateIds.Add(30206)
+$r25PveBal = $evalMethod.Invoke($null, @($s25PveBal, $defaultOpt))
+
+$s25PvpNoBal = New-Snapshot -Hp 4 -MaxHp 10 -ActiveSkillId 10201 -ActiveSkillUsable $true
+$s25PvpNoBal.IsPveMatch = $false                   # PVP 池不含 30206，4 血吃 1/2 伤均存活
+Add-Ally -Snap $s25PvpNoBal -PlayerId 1001 -Hp 4 -IsSelf $true
+$r25PvpNoBal = $evalMethod.Invoke($null, @($s25PvpNoBal, $defaultOpt))
+
+$s25EnemyHigher = New-Snapshot -Hp 4 -MaxHp 10 -ActiveSkillId 10202 -ActiveSkillUsable $true
+$s25EnemyHigher.IsPveMatch = $true
+$s25EnemyHigher.BoardMaxAliveHeroHp = 10           # 场上其他角色最高 10 血 -> 己方 4 血不是最高血
+Add-Ally -Snap $s25EnemyHigher -PlayerId 1001 -Hp 4 -IsSelf $true
+[void]$s25EnemyHigher.EventChoiceCandidateIds.Add(30206)
+$r25EnemyHigher = $evalMethod.Invoke($null, @($s25EnemyHigher, $defaultOpt))
+
+Assert-True ($r25PveBal.IsActiveSkillWarning -and ($r25PveBal.GetEventChoiceSeverity(0) -eq $sevLeth) `
+    -and (-not $r25PvpNoBal.IsActiveSkillWarning) `
+    -and (-not $r25EnemyHigher.IsActiveSkillWarning) -and ($r25EnemyHigher.GetEventChoiceSeverity(0) -eq $sevNone)) "进阶25：取长补短(30206) PVE 最高血致死、PVP 池隔离与全场最高血校验准确"
+
+# 边界 26：事件二选一弹窗精准红/橙/无分级 + 本机锁血且关橙色警告时仍不漏报队友致死红
+$s26Popup = New-Snapshot -Hp 10 -MaxHp 10 -ActiveSkillId 10202 -ActiveSkillUsable $false
+$s26Popup.IsPveMatch = $true
+Add-Ally -Snap $s26Popup -PlayerId 1001 -Hp 10 -IsSelf $true
+Add-Ally -Snap $s26Popup -PlayerId 2001 -Hp 2      # 30009(2伤)致死队友，30006(1伤)非致死掉血，30008(回血)无害
+[void]$s26Popup.EventChoiceCandidateIds.Add(30009)
+[void]$s26Popup.EventChoiceCandidateIds.Add(30006)
+[void]$s26Popup.EventChoiceCandidateIds.Add(30008)
+$r26Popup = $evalMethod.Invoke($null, @($s26Popup, $defaultOpt))
+
+$s26SelfLock = New-Snapshot -Hp 1 -MaxHp 10 -LockHp $true -ActiveSkillId 10202 -ActiveSkillUsable $false
+$s26SelfLock.IsPveMatch = $true
+Add-Ally -Snap $s26SelfLock -PlayerId 1001 -Hp 1 -IsSelf $true -LockHp $true
+Add-Ally -Snap $s26SelfLock -PlayerId 2001 -Hp 2
+[void]$s26SelfLock.EventChoiceCandidateIds.Add(30009)
+$r26SelfLockLethalOnly = $evalMethod.Invoke($null, @($s26SelfLock, $optLethalOnly))
+
+Assert-True (($r26Popup.GetEventChoiceSeverity(0) -eq $sevLeth) `
+    -and ($r26Popup.GetEventChoiceSeverity(1) -eq $sevWarn) `
+    -and ($r26Popup.GetEventChoiceSeverity(2) -eq $sevNone) `
+    -and ($r26SelfLockLethalOnly.GetEventChoiceSeverity(0) -eq $sevLeth)) "进阶26：事件二选一弹窗红/橙/无精确分级，且本机锁血时仍准确为致死队友的选项亮红"
+
+# 边界 27：人人平等(30020) 仅非致死掉血亮橙 + 主动技能开关与红/橙分级开关门控
+$s27Eq = New-Snapshot -Hp 5 -MaxHp 10 -ActiveSkillId 10202 -ActiveSkillUsable $true
+$s27Eq.IsPveMatch = $false
+Add-Ally -Snap $s27Eq -PlayerId 1001 -Hp 5 -IsSelf $true
+[void]$s27Eq.EventChoiceCandidateIds.Add(30020)
+$r27Eq = $evalMethod.Invoke($null, @($s27Eq, $defaultOpt))
+
+$s27Eq1Hp = New-Snapshot -Hp 1 -MaxHp 10 -ActiveSkillId 10202 -ActiveSkillUsable $false
+$s27Eq1Hp.IsPveMatch = $false
+Add-Ally -Snap $s27Eq1Hp -PlayerId 1001 -Hp 1 -IsSelf $true
+[void]$s27Eq1Hp.EventChoiceCandidateIds.Add(30020)
+$r27Eq1Hp = $evalMethod.Invoke($null, @($s27Eq1Hp, $defaultOpt))
+
+$optSkillOff = New-EvalOptions -Skill $false
+$r27SkillOff = $evalMethod.Invoke($null, @($s25PveBal, $optSkillOff))
+$r27WarnOff  = $evalMethod.Invoke($null, @($s25PveBal, $optLethalOnly))
+
+Assert-True ((-not $r27Eq.IsActiveSkillWarning) -and ($r27Eq.GetEventChoiceSeverity(0) -eq $sevWarn) `
+    -and ($r27Eq1Hp.GetEventChoiceSeverity(0) -eq $sevNone) `
+    -and (-not $r27SkillOff.IsActiveSkillWarning) -and (-not $r27SkillOff.HasAnyEventChoiceAlerts) `
+    -and (-not $r27WarnOff.IsActiveSkillWarning) -and ($r27WarnOff.GetEventChoiceSeverity(0) -eq $sevLeth)) "进阶27：人人平等(30020)不触发致死红与按钮橙，且主动技能开关与分级开关门控准确"
+
+# 边界 28：PVP 敌我阵营隔离（仅本机 10 血入 AllyUnits，敌方残血不误报按钮橙或弹窗红）
+$s28PvpSolo = New-Snapshot -Hp 10 -MaxHp 10 -ActiveSkillId 10202 -ActiveSkillUsable $true
+$s28PvpSolo.IsPveMatch = $false
+Add-Ally -Snap $s28PvpSolo -PlayerId 1001 -Hp 10 -IsSelf $true
+[void]$s28PvpSolo.EventChoiceCandidateIds.Add(30009)
+$r28PvpSolo = $evalMethod.Invoke($null, @($s28PvpSolo, $defaultOpt))
+
+Assert-True ((-not $r28PvpSolo.IsActiveSkillWarning) -and ($r28PvpSolo.GetEventChoiceSeverity(0) -eq $sevWarn)) "进阶28：PVP 仅评估己方阵营，满血时侦探按钮不误亮橙，天崩地裂弹窗按自身非致死掉血亮橙"
+
+# 边界 29：TeammateOutlinePolicy 宿主轮廓状态漂移仲裁（防 Mark 快速悬停 <250ms 永久丢失与防覆写外部色）
+$hostStateEnum = $asm.GetType("DyingMessageMod.HostOutlineState")
+$hsInactive = [Enum]::Parse($hostStateEnum, "Inactive")
+$hsModWarn  = [Enum]::Parse($hostStateEnum, "ModWarning")
+$hsModLeth  = [Enum]::Parse($hostStateEnum, "ModLethal")
+$hsForeign  = [Enum]::Parse($hostStateEnum, "ForeignColor")
+
+$decideSyncHost = $policyType.GetMethod("DecideSyncAction", [Type[]]@($severityEnum, [bool], [bool], [bool], [bool], $hostStateEnum))
+
+$h1 = $decideSyncHost.Invoke($null, @($sevLeth, $false, $false, $true, $false, $hsInactive)) -eq $aApply      # Mark快进快出清掉宿主轮廓 -> 立即重绘红
+$h2 = $decideSyncHost.Invoke($null, @($sevWarn, $false, $false, $true, $false, $hsInactive)) -eq $aApplyWarn  # Mark快进快出清掉宿主轮廓 -> 立即重绘橙
+$h3 = $decideSyncHost.Invoke($null, @($sevLeth, $false, $false, $true, $false, $hsForeign))  -eq $aRelease    # 宿主已被其他系统改写异色 -> 仅让权绝不抢写
+$h4 = $decideSyncHost.Invoke($null, @($sevNone, $false, $false, $true, $false, $hsForeign))  -eq $aRelease    # 不再告警但宿主异色 -> 仅让权绝不误清
+$h5 = $decideSyncHost.Invoke($null, @($sevNone, $false, $false, $true, $false, $hsInactive)) -eq $aRelease    # 宿主已无轮廓 -> 仅释放所有权不做冗余清除
+$h6 = $decideSyncHost.Invoke($null, @($sevLeth, $false, $false, $true, $false, $hsModLeth))  -eq $aNone       # 宿主颜色与期望一致 -> 稳态不重发
+$h7 = $decideSyncHost.Invoke($null, @($sevLeth, $false, $false, $true, $false, $hsModWarn))  -eq $aApply      # 宿主仍停留在橙色 -> 立即升级红
+$h8 = $decideSyncHost.Invoke($null, @($sevLeth, $false, $false, $false, $false, $hsForeign)) -eq $aNone       # 放弃所有权后次帧宿主仍为异色 -> 持续让权绝不抢写
+
+Assert-True ($h1 -and $h2 -and $h3 -and $h4 -and $h5 -and $h6 -and $h7 -and $h8) "进阶29：TeammateOutlinePolicy 捕获 Mark 快速悬停清边并恢复轮廓，同时对外部异色持续让权不抢写"
+
+# 边界 30：取长补短(30206)多队友并列最高血（一人护盾存活、另一人致死）+ EventChoiceCandidateIds 含 0 占位与双致命项
+$s30Tie = New-Snapshot -Hp 2 -MaxHp 10 -ActiveSkillId 10202 -ActiveSkillUsable $true
+$s30Tie.IsPveMatch = $true
+Add-Ally -Snap $s30Tie -PlayerId 1001 -Hp 2 -IsSelf $true
+Add-Ally -Snap $s30Tie -PlayerId 2001 -Hp 4 -BuffIds @(1071101)  # 鼠鼠护盾 -99 存活
+Add-Ally -Snap $s30Tie -PlayerId 2002 -Hp 4                      # 无盾并列最高 4 血 -> 30206 致死
+[void]$s30Tie.EventChoiceCandidateIds.Add(0)                     # 无效占位索引（对应缺失项）
+[void]$s30Tie.EventChoiceCandidateIds.Add(30206)                 # 致死 2002 -> 红
+[void]$s30Tie.EventChoiceCandidateIds.Add(30009)                 # 2 伤致死 1001 -> 红
+$r30Tie = $evalMethod.Invoke($null, @($s30Tie, $defaultOpt))
+
+Assert-True ($r30Tie.IsActiveSkillWarning `
+    -and ($r30Tie.GetEventChoiceSeverity(0) -eq $sevNone) `
+    -and ($r30Tie.GetEventChoiceSeverity(1) -eq $sevLeth) `
+    -and ($r30Tie.GetEventChoiceSeverity(2) -eq $sevLeth)) "进阶30：取长补短并列最高血不因单人有盾漏报他人致死，且 0 占位索引与双红选项解析准确"
