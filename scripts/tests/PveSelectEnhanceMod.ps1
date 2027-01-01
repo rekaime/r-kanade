@@ -369,3 +369,8 @@ try {
     [CesiumLoader.SDK.Configuration.ModConfig]::ClearCache()
     Remove-Item -LiteralPath $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
 }
+
+# 15) 回归守卫：MonsterTileOrderController 优先使用零残留 DOTween.IsTweening 判移动态，严禁重新绑定会残留非空的 nextStandLand
+$tileCtrlType = $asm.GetType("PveSelectEnhanceMod.MonsterTileOrderController")
+$staticFields = @($tileCtrlType.GetFields([System.Reflection.BindingFlags]::NonPublic -bor [System.Reflection.BindingFlags]::Static) | ForEach-Object { $_.Name })
+Assert-True (($staticFields -contains "MethodDotweenIsTweening") -and ($staticFields -contains "FieldMovePathQueue") -and ($staticFields -notcontains "FieldMoveNextStandLand")) "MonsterTileOrderController：使用零残留 DOTween.IsTweening（带 pathQueue 降级兜底），禁止重新引入残留字段 nextStandLand"

@@ -34,8 +34,8 @@ namespace PveSelectEnhanceMod
             typeof(Character).GetField("move", AnyInstance);
         private static readonly FieldInfo FieldMovePathQueue =
             typeof(CharacterMove).GetField("pathQueue", AnyInstance);
-        private static readonly FieldInfo FieldMoveNextStandLand =
-            typeof(CharacterMove).GetField("nextStandLand", AnyInstance);
+        private static readonly MethodInfo MethodDotweenIsTweening =
+            ResolveDotweenIsTweeningMethod();
 
         private readonly ModLogger _log;
         private readonly MonsterOrderTracker _tracker = new MonsterOrderTracker();
@@ -49,6 +49,7 @@ namespace PveSelectEnhanceMod
 
         private bool _active;
         private bool _initialDeployDoneForBattle;
+        private bool _hasPendingMultiTileDeploy;
         private int _mapChangeDepth;
         private long _trackedRoomId;
         private int _trackedMapIndex = -1;
@@ -168,6 +169,7 @@ namespace PveSelectEnhanceMod
         {
             _tracker.Reset();
             _initialDeployDoneForBattle = false;
+            _hasPendingMultiTileDeploy = false;
             _trackedRoomId = 0;
             _trackedMapIndex = -1;
         }
@@ -186,6 +188,7 @@ namespace PveSelectEnhanceMod
             {
                 _tracker.Reset();
                 _initialDeployDoneForBattle = false;
+                _hasPendingMultiTileDeploy = false;
             }
 
             if (roomId != 0)
@@ -504,21 +507,27 @@ namespace PveSelectEnhanceMod
             _syncGeneration++;
             _consecutiveErrors = 0;
 
-            if (!changed && !forceDeployAllMultiMonsterTiles)
+            bool effectiveForceDeploy = forceDeployAllMultiMonsterTiles || _hasPendingMultiTileDeploy;
+            if (!changed && !effectiveForceDeploy)
                 return;
 
             int deployedCount = DeployAffectedTilesSafe(
                 battle,
-                preferredLandId: (changed && preferredLandId > 0 && !forceDeployAllMultiMonsterTiles) ? preferredLandId : 0,
-                deployAllMultiMonsterTiles: forceDeployAllMultiMonsterTiles || (changed && preferredLandId <= 0));
+                preferredLandId: (changed && preferredLandId > 0 && !effectiveForceDeploy) ? preferredLandId : 0,
+                deployAllMultiMonsterTiles: effectiveForceDeploy || (changed && preferredLandId <= 0),
+                out string skipNote);
 
-            if (changed || deployedCount > 0)
+            _hasPendingMultiTileDeploy = !string.IsNullOrEmpty(skipNote);
+
+            if (changed || deployedCount > 0 || !string.IsNullOrEmpty(skipNote))
             {
+                string suffix = string.IsNullOrEmpty(skipNote) ? string.Empty : ("（跳过=" + skipNote + "）");
                 _log?.Info(string.Format(
-                    "[同格排序] {0}：列表重排={1}，刷新多怪格={2}。",
+                    "[同格排序] {0}：列表重排={1}，刷新多怪格={2}{3}。",
                     reason,
                     changed,
-                    deployedCount));
+                    deployedCount,
+                    suffix));
             }
         }
 
@@ -544,12 +553,15 @@ namespace PveSelectEnhanceMod
                 int deployedCount = DeployAffectedTilesSafe(
                     battle,
                     preferredLandId: 0,
-                    deployAllMultiMonsterTiles: true);
+                    deployAllMultiMonsterTiles: true,
+                    out string skipNote);
 
+                string suffix = string.IsNullOrEmpty(skipNote) ? string.Empty : ("（跳过=" + skipNote + "）");
                 _log?.Info(string.Format(
-                    "[同格排序] {0}：已还原怪物原序并重刷 {1} 个多怪格。",
+                    "[同格排序] {0}：已还原怪物原序并重刷 {1} 个多怪格{2}。",
                     reason,
-                    deployedCount));
+                    deployedCount,
+                    suffix));
             }
             catch (Exception ex)
             {
@@ -604,8 +616,11 @@ namespace PveSelectEnhanceMod
         private static int DeployAffectedTilesSafe(
             BattleLogic battle,
             int preferredLandId,
-            bool deployAllMultiMonsterTiles)
+            bool deployAllMultiMonsterTiles,
+            out string skipNote)
         {
+            skipNote = null;
+
             if (battle == null || battle.PlayerDatas == null || battle.PlayerDatas.Count == 0)
                 return 0;
 
@@ -643,7 +658,10 @@ namespace PveSelectEnhanceMod
                 // BattleLogic.DeployPlayers(int) 内部未对 standLand 判空；若存在半初始化活跃单位则安全跳过本次重排
                 UnitLand standLand = ch.standLand;
                 if (standLand == null)
+                {
+                    skipNote = "存在未就绪单位(standLand=null)";
                     return 0;
+                }
 
                 int landId = standLand.Id;
                 if (landId <= 0)
@@ -662,64 +680,111 @@ namespace PveSelectEnhanceMod
             if (preferredLandId > 0 && !deployAllMultiMonsterTiles)
             {
                 if (aliveMonstersByLand.TryGetValue(preferredLandId, out int mCount) &&
-                    MonsterOrderTracker.ShouldDeployTile(mCount) &&
-                    !movingLands.Contains(preferredLandId) &&
-                    landMgr.GetLandById(preferredLandId) != null)
+                    MonsterOrderTracker.ShouldDeployTile(mCount))
                 {
-                    battle.DeployPlayers(preferredLandId);
-                    deployed = 1;
+                    if (movingLands.Contains(preferredLandId))
+                    {
+                        skipNote = "目标格移动中(land=" + preferredLandId + ")";
+                    }
+                    else if (landMgr.GetLandById(preferredLandId) == null)
+                    {
+                        skipNote = "目标格缺失(land=" + preferredLandId + ")";
+                    }
+                    else
+                    {
+                        battle.DeployPlayers(preferredLandId);
+                        deployed = 1;
+                    }
                 }
 
                 return deployed;
             }
 
+            int skippedMoving = 0;
+            int skippedMissing = 0;
             foreach (KeyValuePair<int, int> kv in aliveMonstersByLand)
             {
                 int landId = kv.Key;
                 if (!MonsterOrderTracker.ShouldDeployTile(kv.Value))
                     continue;
                 if (movingLands.Contains(landId))
+                {
+                    skippedMoving++;
                     continue;
+                }
                 if (landMgr.GetLandById(landId) == null)
+                {
+                    skippedMissing++;
                     continue;
+                }
 
                 battle.DeployPlayers(landId);
                 deployed++;
             }
 
+            if (skippedMoving > 0 || skippedMissing > 0)
+            {
+                if (skippedMoving > 0 && skippedMissing > 0)
+                    skipNote = string.Format("移动中{0}格/地块缺失{1}格", skippedMoving, skippedMissing);
+                else if (skippedMoving > 0)
+                    skipNote = string.Format("移动中{0}格", skippedMoving);
+                else
+                    skipNote = string.Format("地块缺失{0}格", skippedMissing);
+            }
+
             return deployed;
+        }
+
+        private static MethodInfo ResolveDotweenIsTweeningMethod()
+        {
+            try
+            {
+                Type dotweenType = Type.GetType("DG.Tweening.DOTween, DOTween");
+                if (dotweenType == null)
+                    return null;
+
+                return dotweenType.GetMethod(
+                    "IsTweening",
+                    BindingFlags.Public | BindingFlags.Static,
+                    null,
+                    new[] { typeof(object), typeof(bool) },
+                    null);
+            }
+            catch
+            {
+                return null;
+            }
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static void CollectMovingLandsSafe(Character ch, int standLandId, HashSet<int> movingLands)
         {
-            if (FieldCharacterMove == null)
+            // 优先以宿主零残留的 DOTween 活跃缓动判定在途移动：
+            // 1) CharacterMove.nextStandLand 在 _End=false 带余步停步、阵亡、传送、取消时均不清零；
+            // 2) CharacterMove.pathQueue 在单步/末步 DOMove 期间已出队为 0（漏判），且热重连置 clientFinishReady=false 时可能残留；
+            // 3) CharacterMove.MoveToPositionAsync 仅对 ch.transform 执行 DOMove，缓动结束或取消即刻为 false。
+            if (MethodDotweenIsTweening != null)
+            {
+                object tweening = MethodDotweenIsTweening.Invoke(null, new object[] { ch.transform, true });
+                if (tweening is bool isMoving && isMoving)
+                {
+                    movingLands.Add(standLandId);
+                }
+
+                return;
+            }
+
+            if (FieldCharacterMove == null || FieldMovePathQueue == null)
                 return;
 
             CharacterMove move = FieldCharacterMove.GetValue(ch) as CharacterMove;
             if (move == null)
                 return;
 
-            bool hasQueuedSteps = false;
-            if (FieldMovePathQueue != null)
+            ICollection queue = FieldMovePathQueue.GetValue(move) as ICollection;
+            if (queue != null && queue.Count > 0)
             {
-                ICollection queue = FieldMovePathQueue.GetValue(move) as ICollection;
-                hasQueuedSteps = queue != null && queue.Count > 0;
-            }
-
-            // CharacterMove 在最后一步移动前已将 pathQueue 出队到 nextStandLand，需同步检查 nextStandLand 防拉断最后一步动画
-            UnitLand nextLand = FieldMoveNextStandLand != null
-                ? FieldMoveNextStandLand.GetValue(move) as UnitLand
-                : null;
-            bool hasNextLand = nextLand != null;
-
-            if (!hasQueuedSteps && !hasNextLand)
-                return;
-
-            movingLands.Add(standLandId);
-            if (hasNextLand && nextLand.Id > 0)
-            {
-                movingLands.Add(nextLand.Id);
+                movingLands.Add(standLandId);
             }
         }
 
