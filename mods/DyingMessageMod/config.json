@@ -3,7 +3,9 @@
   "enableCardRed": true,
   "enableTeammateRed": true,
   "enableSkillRed": true,
+  "enableTrapLandRed": true,
   "teammateRedOnlyOnMyTurn": true,
+  "trapLandRedOnlyOnMyTurn": true,
   "handCardOnlyWhenUsable": true,
   "_comments": {
     "enabled": {
@@ -18,8 +20,14 @@
     "enableSkillRed": {
       "zh-Hans": "致死主动技能泛红：释放自身主动技能将导致自身阵亡时，技能按钮泛红"
     },
+    "enableTrapLandRed": {
+      "zh-Hans": "致死陷阱地块泛红：棋盘上存在谜之物体、爆破专家、雷云、毒雾、敌方影子等动态陷阱且停留将致死时，为对应地块包红圈与半透明红罩（不含天降横祸等原生地块）"
+    },
     "teammateRedOnlyOnMyTurn": {
       "zh-Hans": "队友泛红仅在本机行动回合显示（关闭后只要本机存活且经过队友致死即持续泛红）"
+    },
+    "trapLandRedOnlyOnMyTurn": {
+      "zh-Hans": "陷阱地块泛红仅在本机行动回合显示（关闭后只要本机存活且停留该陷阱格致死即全对局持续高亮）"
     },
     "handCardOnlyWhenUsable": {
       "zh-Hans": "手牌泛红仅在手牌当前可使用时显示（关闭后非出牌窗口也持续标红高危手牌）"

@@ -16,14 +16,18 @@ function New-EvalOptions {
         [bool]$Card = $true,
         [bool]$Mate = $true,
         [bool]$Skill = $true,
+        [bool]$TrapLand = $true,
         [bool]$MateMyTurn = $true,
+        [bool]$TrapLandMyTurn = $true,
         [bool]$CardUsable = $true
     )
     $opt = [Activator]::CreateInstance($optionsType)
     $opt.EnableCardRed = $Card
     $opt.EnableTeammateRed = $Mate
     $opt.EnableSkillRed = $Skill
+    $opt.EnableTrapLandRed = $TrapLand
     $opt.TeammateRedOnlyOnMyTurn = $MateMyTurn
+    $opt.TrapLandRedOnlyOnMyTurn = $TrapLandMyTurn
     $opt.HandCardOnlyWhenUsable = $CardUsable
     return $opt
 }
@@ -322,3 +326,113 @@ $glowOk = ($rgba.Length -eq ($sz * $sz * 4)) `
     -and ($aRimBorder -ge 235) -and ($rRimBorder -ge 245) -and ($gRimBorder -le 75) `
     -and ($aInnerCenter -ge 62) -and ($aInnerCenter -le 88)
 Assert-True $glowOk "进阶13：RedGlowTextureMath SDF 九宫格纹理外沿归0、外晕厚实渐隐、高饱和细红边、内罩通透"
+
+# =====================================================================
+# v1.1 P0 关键边界 14~18：动态地格陷阱（排除原生地块）+ 阵营/免疫/多段 + 圆形 SDF 红圈纹理
+# =====================================================================
+$trapType = $asm.GetType("DyingMessageMod.LandTrapInstanceSnapshot")
+function Add-LandTrap($snap, [long]$uid, [int]$landId, [int]$summonId, [int]$buffId, [int]$delay = 0, [bool]$enemy = $false) {
+    $t = [Activator]::CreateInstance($trapType, @([long]$uid, [int]$landId, [int]$summonId, [int]$buffId, [int]$delay, [bool]$enemy))
+    [void]$snap.LandTraps.Add($t)
+}
+
+# 边界 14：谜之物体(2005, 3伤)、爆破专家(2002, 3伤)、雷云(2401, 2伤)、毒雾(2400, 2伤)、通用陷阱(2004, 3伤) + 狂暴/磨刀石增减伤
+$s14 = New-Snapshot -Hp 3 -MaxHp 10 -IsMyTurn $true
+Add-LandTrap $s14 1001 11 2005 200501 0 $false   # 谜之物体 3 伤 -> 3血致死
+Add-LandTrap $s14 1002 12 2002 200201 0 $false   # 爆破专家 3 伤 -> 3血致死
+Add-LandTrap $s14 1003 13 2401 240101 0 $false   # 雷云 2 伤 -> 3血存活
+Add-LandTrap $s14 1004 14 2400 240001 0 $false   # 毒雾 2 伤 -> 3血存活
+Add-LandTrap $s14 1005 15 2004 200401 0 $false   # 通用陷阱 3 伤 -> 3血致死
+$r14 = $evalMethod.Invoke($null, @($s14, $defaultOpt))
+
+$s14Berserk = New-Snapshot -Hp 4 -MaxHp 10 -IsMyTurn $true
+Add-Buff $s14Berserk 2000801 1 0                 # 狂暴 +1 伤 -> 谜之物体 3+1=4 致死
+Add-LandTrap $s14Berserk 1006 21 2005 200501 0 $false
+$r14Berserk = $evalMethod.Invoke($null, @($s14Berserk, $defaultOpt))
+
+$s14Sub = New-Snapshot -Hp 3 -MaxHp 10 -IsMyTurn $true
+Add-Buff $s14Sub 5008202 1 0                     # 磨刀石 -1 伤 -> 谜之物体 3-1=2 存活
+Add-LandTrap $s14Sub 1007 22 2005 200501 0 $false
+$r14Sub = $evalMethod.Invoke($null, @($s14Sub, $defaultOpt))
+
+Assert-True ($r14.LethalLandIds.Contains(11) `
+    -and $r14.LethalLandIds.Contains(12) `
+    -and (-not $r14.LethalLandIds.Contains(13)) `
+    -and (-not $r14.LethalLandIds.Contains(14)) `
+    -and $r14.LethalLandIds.Contains(15) `
+    -and $r14Berserk.LethalLandIds.Contains(21) `
+    -and (-not $r14Sub.LethalLandIds.Contains(22))) "进阶14：谜之物体/爆破专家/雷云/毒雾/通用陷阱准确结算并吃狂暴与减伤"
+
+# 边界 15：铁壁(1030101) / 飘浮(3050101) 陷阱免疫 + 仅本机回合门控（关闭后他人回合也亮）
+$s15IronWall = New-Snapshot -Hp 1 -MaxHp 10 -IsMyTurn $true
+Add-Buff $s15IronWall 1030101 1 0                # 铁壁免疫陷阱
+Add-LandTrap $s15IronWall 2001 31 2005 200501 0 $false
+$r15IronWall = $evalMethod.Invoke($null, @($s15IronWall, $defaultOpt))
+
+$s15Float = New-Snapshot -Hp 1 -MaxHp 10 -IsMyTurn $true
+Add-Buff $s15Float 3050101 1 0                   # 飘浮免疫陷阱
+Add-LandTrap $s15Float 2002 32 2002 200201 0 $false
+$r15Float = $evalMethod.Invoke($null, @($s15Float, $defaultOpt))
+
+$s15OtherTurn = New-Snapshot -Hp 2 -MaxHp 10 -IsMyTurn $false
+Add-LandTrap $s15OtherTurn 2003 33 2401 240101 0 $false
+$r15OtherDefault = $evalMethod.Invoke($null, @($s15OtherTurn, $defaultOpt))
+$optAlwaysTrap = New-EvalOptions -TrapLandMyTurn $false
+$r15OtherAlways = $evalMethod.Invoke($null, @($s15OtherTurn, $optAlwaysTrap))
+
+Assert-True ((-not $r15IronWall.LethalLandIds.Contains(31)) `
+    -and (-not $r15Float.LethalLandIds.Contains(32)) `
+    -and (-not $r15OtherDefault.LethalLandIds.Contains(33)) `
+    -and $r15OtherAlways.LethalLandIds.Contains(33)) "进阶15：铁壁/飘浮免疫动态陷阱且 TrapLandRedOnlyOnMyTurn 回合门控生效"
+
+# 边界 16：双生之影(11111)敌我阵营隔离 + DelayRound 延迟过滤 + UniqueId 去重（防同一陷阱重复扣血）
+$s16 = New-Snapshot -Hp 1 -MaxHp 10 -IsMyTurn $true
+Add-LandTrap $s16 3001 41 11111 1111103 0 $true  # 敌方影子 -> 1血致死
+Add-LandTrap $s16 3002 42 11111 1111103 0 $false # 己方/队友影子 -> 不伤己方，绝不标红
+Add-LandTrap $s16 3003 43 2005 200501 1 $false   # DelayRound=1 未生效 -> 不标红
+$r16 = $evalMethod.Invoke($null, @($s16, $defaultOpt))
+
+$s16Dup = New-Snapshot -Hp 4 -MaxHp 10 -IsMyTurn $true
+Add-LandTrap $s16Dup 3099 44 2005 200501 0 $false
+Add-LandTrap $s16Dup 3099 44 2005 200501 0 $false # 同 UniqueId 重复条目应去重，仅算 1 次 3 伤 -> 4血存活
+$r16Dup = $evalMethod.Invoke($null, @($s16Dup, $defaultOpt))
+
+Assert-True ($r16.LethalLandIds.Contains(41) `
+    -and (-not $r16.LethalLandIds.Contains(42)) `
+    -and (-not $r16.LethalLandIds.Contains(43)) `
+    -and (-not $r16Dup.LethalLandIds.Contains(44))) "进阶16：双生之影敌我阵营隔离、DelayRound 过滤与同 UniqueId 去重正确"
+
+# 边界 17：同格多陷阱多段结算（雷云2伤吃掉一次性鼠鼠护盾-3，次段谜之物体3伤击杀3血）+ 无动态陷阱时零原生格误报
+$s17Stack = New-Snapshot -Hp 3 -MaxHp 10 -IsMyTurn $true
+Add-Buff $s17Stack 1071102 1 0                   # 一次性鼠鼠护盾 -3
+Add-LandTrap $s17Stack 4001 51 2401 240101 0 $false # 雷云 2 伤 -> 吃掉鼠鼠护盾 (0 伤)
+Add-LandTrap $s17Stack 4002 51 2005 200501 0 $false # 谜之物体 3 伤 -> 无盾吃满 3 伤致死
+$r17Stack = $evalMethod.Invoke($null, @($s17Stack, $defaultOpt))
+
+$s17NoTraps = New-Snapshot -Hp 1 -MaxHp 10 -IsMyTurn $true
+[void]$s17NoTraps.ActiveMutatorIds.Add(60003)    # 危机四伏（将恢复格转为天降横祸原生地块）：无动态陷阱时 LethalLandIds 必须为空
+$r17NoTraps = $evalMethod.Invoke($null, @($s17NoTraps, $defaultOpt))
+
+Assert-True ($r17Stack.LethalLandIds.Contains(51) -and ($r17NoTraps.LethalLandIds.Count -eq 0)) "进阶17：同格多陷阱多段骗盾结算正确且严格排除原生地块（天降横祸）"
+
+# 边界 18：RadialGlowTextureMath 圆形 SDF 地格红圈 + 红色半透明罩纹理边界
+$radialType = $asm.GetType("DyingMessageMod.RadialGlowTextureMath")
+$genRadial = $radialType.GetMethod("GenerateRgba32Bytes")
+$rFill = [single]$radialType.GetField("DefaultInnerFillAlpha").GetValue($null)
+$rGlow = [single]$radialType.GetField("DefaultOuterGlowStrength").GetValue($null)
+$radBuf = $genRadial.Invoke($null, @($rFill, $rGlow))
+
+$raCorner   = Get-Alpha $radBuf 0 0              # 外角必须严格归 0
+$raOuterMid = Get-Alpha $radBuf 64 0             # 纹理外沿必须严格归 0（防方形切边）
+$raHalo     = Get-Alpha $radBuf 64 11            # 外荧光区 (r≈0.83) 应有柔和红晕
+$raRing     = Get-Alpha $radBuf 64 20            # 外红圈中心 (r≈0.685) 应高亮度高饱和
+$rrRing     = Get-Red   $radBuf 64 20
+$raCenter   = Get-Alpha $radBuf 64 64            # 圆盘正中应为红色半透明层 (~0.30 * 255 ≈ 77)
+
+$radialOk = ($radBuf.Length -eq ($sz * $sz * 4)) `
+    -and ($raCorner -eq 0) `
+    -and ($raOuterMid -eq 0) `
+    -and ($raHalo -gt 25) -and ($raHalo -lt $raRing) `
+    -and ($raRing -ge 225) -and ($rrRing -ge 245) `
+    -and ($raCenter -ge 64) -and ($raCenter -le 92)
+Assert-True $radialOk "进阶18：RadialGlowTextureMath 圆形 SDF 红圈外沿归0、外晕渐隐、红圈高亮、圆盘半透红罩通透"

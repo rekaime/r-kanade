@@ -4,6 +4,7 @@ using System.Runtime.CompilerServices;
 using CesiumLoader.SDK.Gameplay;
 using CesiumLoader.SDK.Manifests;
 using CesiumLoader.SDK.Mods;
+using CesiumLoader.SDK.Networking;
 using Core.Scene;
 using GameLogic;
 using Tools;
@@ -21,9 +22,9 @@ namespace DyingMessageMod
     }
 
     /// <summary>
-    /// 死亡讯息 v1.0.0：
-    /// 通用触发源致死纯泛红预警（覆盖手牌效果牌/自伤牌、棋盘存活队友与自伤主动技能；
-    /// 自动结算畸变组件、筹码、狂暴/标记/易伤、各类持续与一次性减伤护盾、锁血与安全气囊）。
+    /// 死亡讯息 v1.1.0：
+    /// 通用触发源致死纯泛红预警（覆盖手牌效果牌/自伤牌、棋盘存活队友、自伤主动技能与动态地格陷阱；
+    /// 自动结算畸变组件、筹码、狂暴/标记/易伤、各类持续与一次性减伤护盾、陷阱免疫、锁血与安全气囊）。
     /// </summary>
     public sealed class DyingMessageController : ModBase
     {
@@ -33,10 +34,12 @@ namespace DyingMessageMod
         private readonly DyingMessageConfig _cfg = new DyingMessageConfig();
         private readonly HandCardRedPresenter _cardPresenter = new HandCardRedPresenter();
         private BoardTeammateRedPresenter _teammatePresenter;
+        private BoardTrapLandRedPresenter _trapLandPresenter;
 
         private readonly Action<SceneType> _onSceneTypeChanged;
         private readonly Action _onRecycleCard;
         private readonly Action<bool, UIPanelType> _onReadyFight;
+        private readonly Action<party.protocol.LandBuffsS2C, int, bool> _onLandBuffsS2C;
         private readonly Action<long, int, int> _onHeroHpChanged;
         private readonly Action<party.protocol.UpdateHeroAttrS2C> _onHeroAttrUpdated;
         private readonly Action<long, IReadOnlyList<party.model.CardInfo>> _onHandChanged;
@@ -53,6 +56,7 @@ namespace DyingMessageMod
         private Core.Scene.SceneManager _subscribedSceneManager;
         private CardSignal _subscribedCardSignal;
         private FightSignal _subscribedFightSignal;
+        private IDisposable _landBuffsRpcSub;
         private bool _gameEventsHooked;
         private bool _inBattleScene;
         private bool _dirty;
@@ -61,16 +65,17 @@ namespace DyingMessageMod
         private bool _circuitBroken;
 
         public override string Name => "死亡讯息";
-        public override string Version => "1.0.0";
+        public override string Version => "1.1.0";
         public override string Author => "rekaime";
         public override string Description =>
-            "当手牌、主动技能或棋盘队友等触发源下次触发将导致自身阵亡时，为对应触发源泛红预警（综合计算畸变、筹码、自伤牌与增伤/减伤/护盾/锁血）。";
+            "当手牌、主动技能、棋盘队友或动态陷阱地块等触发源下次触发将导致自身阵亡时，为对应触发源泛红预警（综合计算畸变、筹码、自伤牌、地格陷阱与增伤/减伤/护盾/锁血）。";
 
         public DyingMessageController()
         {
             _onSceneTypeChanged = OnSceneTypeChanged;
             _onRecycleCard = OnRecycleCard;
             _onReadyFight = OnReadyFight;
+            _onLandBuffsS2C = OnLandBuffsS2C;
             _onHeroHpChanged = OnHeroHpChanged;
             _onHeroAttrUpdated = OnHeroAttrUpdated;
             _onHandChanged = OnHandChanged;
@@ -95,6 +100,7 @@ namespace DyingMessageMod
             }
 
             _teammatePresenter = new BoardTeammateRedPresenter(Log);
+            _trapLandPresenter = new BoardTrapLandRedPresenter(Log);
             ResetErrorCircuit();
             Context?.RegisterCleanup(CleanupAll);
 
@@ -104,14 +110,16 @@ namespace DyingMessageMod
             }
 
             Log.Info(string.Format(
-                "死亡讯息 v{0} 已就绪（enabled={1}，手牌={2}[仅可用={3}]，队友={4}[仅本机回合={5}]，主动技={6}）。",
+                "死亡讯息 v{0} 已就绪（enabled={1}，手牌={2}[仅可用={3}]，队友={4}[仅本机回合={5}]，主动技={6}，陷阱格={7}[仅本机回合={8}]）。",
                 Version,
                 _cfg.Enabled,
                 _cfg.EnableCardRed,
                 _cfg.HandCardOnlyWhenUsable,
                 _cfg.EnableTeammateRed,
                 _cfg.TeammateRedOnlyOnMyTurn,
-                _cfg.EnableSkillRed));
+                _cfg.EnableSkillRed,
+                _cfg.EnableTrapLandRed,
+                _cfg.TrapLandRedOnlyOnMyTurn));
         }
 
         public override void OnConfigChanged()
@@ -189,9 +197,16 @@ namespace DyingMessageMod
                     EvaluateAndPresent();
                     _consecutiveErrors = 0;
                 }
-                else if (_teammatePresenter != null && _teammatePresenter.HasAnyFallbackActive)
+                else
                 {
-                    _teammatePresenter.RefreshFallbackProjection();
+                    if (_teammatePresenter != null && _teammatePresenter.HasAnyFallbackActive)
+                    {
+                        _teammatePresenter.RefreshFallbackProjection();
+                    }
+                    if (_trapLandPresenter != null && _trapLandPresenter.HasAnyFallbackActive)
+                    {
+                        _trapLandPresenter.RefreshFallbackProjection();
+                    }
                 }
             }
             catch (Exception ex)
@@ -228,7 +243,9 @@ namespace DyingMessageMod
                 EnableCardRed = _cfg.EnableCardRed,
                 EnableTeammateRed = _cfg.EnableTeammateRed,
                 EnableSkillRed = _cfg.EnableSkillRed,
+                EnableTrapLandRed = _cfg.EnableTrapLandRed,
                 TeammateRedOnlyOnMyTurn = _cfg.TeammateRedOnlyOnMyTurn,
+                TrapLandRedOnlyOnMyTurn = _cfg.TrapLandRedOnlyOnMyTurn,
                 HandCardOnlyWhenUsable = _cfg.HandCardOnlyWhenUsable,
             };
 
@@ -243,6 +260,10 @@ namespace DyingMessageMod
             _teammatePresenter?.Sync(
                 frame.TeammateCharacters,
                 result.LethalTeammateIds);
+
+            _trapLandPresenter?.Sync(
+                frame.TrapLandUnits,
+                result.LethalLandIds);
         }
 
         private void ActivateRuntimeHooks()
@@ -278,12 +299,14 @@ namespace DyingMessageMod
             DeactivateRuntimeHooks();
             _cardPresenter.DisposeSharedResources();
             _teammatePresenter?.ClearAll();
+            _trapLandPresenter?.DisposeSharedResources();
         }
 
         private void ClearVisuals()
         {
             _cardPresenter.ClearAll();
             _teammatePresenter?.ClearAll();
+            _trapLandPresenter?.ClearAll();
         }
 
         private void TrySubscribeSceneManager()
@@ -408,11 +431,13 @@ namespace DyingMessageMod
             GameEvents.RelicsSynced += _onRelicsSynced;
             GameEvents.BattlePhaseChanged += _onBattlePhaseChanged;
             GameEvents.RawAction += _onRawAction;
+            TrySubscribeLandBuffsRpc();
             _gameEventsHooked = true;
         }
 
         private void UnsubscribeGameEvents()
         {
+            DisposeLandBuffsRpcSub();
             if (!_gameEventsHooked)
                 return;
 
@@ -429,6 +454,38 @@ namespace DyingMessageMod
             GameEvents.BattlePhaseChanged -= _onBattlePhaseChanged;
             GameEvents.RawAction -= _onRawAction;
             _gameEventsHooked = false;
+        }
+
+        private void TrySubscribeLandBuffsRpc()
+        {
+            if (_landBuffsRpcSub != null)
+                return;
+
+            try
+            {
+                _landBuffsRpcSub = RpcCallbackHub.Subscribe<Core.Net.LandBuffsS2CRPC, party.protocol.LandBuffsS2C>(
+                    _onLandBuffsS2C,
+                    "DyingMessage.LandBuffs");
+            }
+            catch
+            {
+                // 失败时仍由 250ms 周期巡检兜底同步 SummonLogic._landSummonDict
+            }
+        }
+
+        private void DisposeLandBuffsRpcSub()
+        {
+            if (_landBuffsRpcSub == null)
+                return;
+
+            try
+            {
+                _landBuffsRpcSub.Dispose();
+            }
+            catch
+            {
+            }
+            _landBuffsRpcSub = null;
         }
 
         private void OnSceneTypeChanged(SceneType sceneType)
@@ -493,6 +550,7 @@ namespace DyingMessageMod
         private void OnRelicsSynced(long playerId, IReadOnlyList<int> relicIds) => MarkDirty();
         private void OnBattlePhaseChanged(party.model.Battle battle, BattlePhase phase) => MarkDirty();
         private void OnRawAction(RawActionEvent ev) => MarkDirty();
+        private void OnLandBuffsS2C(party.protocol.LandBuffsS2C msg, int errId, bool isDispatch) => MarkDirty();
 
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static Core.Scene.SceneManager TryGetSceneManagerSafe()

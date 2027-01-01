@@ -57,6 +57,35 @@ namespace DyingMessageMod
     }
 
     /// <summary>
+    /// 棋盘动态地格陷阱/附着物只读快照（仅来自 SummonLogic._landSummonDict，不含地图原生 LandType 地块）。
+    /// </summary>
+    public sealed class LandTrapInstanceSnapshot
+    {
+        public readonly long UniqueId;
+        public readonly int LandId;
+        public readonly int SummonId;
+        public readonly int BuffId;
+        public readonly int DelayRound;
+        public readonly bool IsEnemyOwned;
+
+        public LandTrapInstanceSnapshot(
+            long uniqueId,
+            int landId,
+            int summonId,
+            int buffId,
+            int delayRound = 0,
+            bool isEnemyOwned = false)
+        {
+            UniqueId = uniqueId;
+            LandId = landId;
+            SummonId = summonId;
+            BuffId = buffId;
+            DelayRound = delayRound;
+            IsEnemyOwned = isEnemyOwned;
+        }
+    }
+
+    /// <summary>
     /// 局内风险评估输入快照（零 Unity 依赖，便于纯逻辑单元测试）。
     /// </summary>
     public sealed class MatchRiskSnapshot
@@ -79,6 +108,7 @@ namespace DyingMessageMod
         public readonly List<BuffInstanceSnapshot> SelfBuffs = new List<BuffInstanceSnapshot>();
         public readonly List<HandCardSnapshot> HandCards = new List<HandCardSnapshot>();
         public readonly List<TeammateUnitSnapshot> Teammates = new List<TeammateUnitSnapshot>();
+        public readonly List<LandTrapInstanceSnapshot> LandTraps = new List<LandTrapInstanceSnapshot>();
     }
 
     /// <summary>
@@ -122,12 +152,14 @@ namespace DyingMessageMod
     {
         public readonly HashSet<int> LethalCardGuids = new HashSet<int>();
         public readonly HashSet<long> LethalTeammateIds = new HashSet<long>();
+        public readonly HashSet<int> LethalLandIds = new HashSet<int>();
         public bool IsActiveSkillLethal;
 
         public void Clear()
         {
             LethalCardGuids.Clear();
             LethalTeammateIds.Clear();
+            LethalLandIds.Clear();
             IsActiveSkillLethal = false;
         }
     }
@@ -140,7 +172,9 @@ namespace DyingMessageMod
         public bool EnableCardRed;
         public bool EnableTeammateRed;
         public bool EnableSkillRed;
+        public bool EnableTrapLandRed;
         public bool TeammateRedOnlyOnMyTurn;
+        public bool TrapLandRedOnlyOnMyTurn;
         public bool HandCardOnlyWhenUsable;
 
         public static EvaluationOptions AllEnabled()
@@ -150,7 +184,9 @@ namespace DyingMessageMod
                 EnableCardRed = true,
                 EnableTeammateRed = true,
                 EnableSkillRed = true,
+                EnableTrapLandRed = true,
                 TeammateRedOnlyOnMyTurn = true,
+                TrapLandRedOnlyOnMyTurn = true,
                 HandCardOnlyWhenUsable = true,
             };
         }
@@ -188,7 +224,8 @@ namespace DyingMessageMod
                 snapshot,
                 options,
                 LethalRuleRegistry.DefaultHazardRules,
-                LethalRuleRegistry.DefaultModifierRules);
+                LethalRuleRegistry.DefaultModifierRules,
+                LethalRuleRegistry.DefaultLandHazardRules);
         }
 
         public static LethalEvaluationResult Evaluate(
@@ -196,6 +233,21 @@ namespace DyingMessageMod
             EvaluationOptions options,
             IReadOnlyList<HazardRule> hazardRules,
             IReadOnlyList<DamageModifierRule> modifierRules)
+        {
+            return Evaluate(
+                snapshot,
+                options,
+                hazardRules,
+                modifierRules,
+                LethalRuleRegistry.DefaultLandHazardRules);
+        }
+
+        public static LethalEvaluationResult Evaluate(
+            MatchRiskSnapshot snapshot,
+            EvaluationOptions options,
+            IReadOnlyList<HazardRule> hazardRules,
+            IReadOnlyList<DamageModifierRule> modifierRules,
+            IReadOnlyList<LandHazardRule> landHazardRules)
         {
             LethalEvaluationResult result = new LethalEvaluationResult();
             if (snapshot == null || snapshot.SelfHp <= 0)
@@ -315,6 +367,71 @@ namespace DyingMessageMod
                         onHitCtx);
 
                     result.IsActiveSkillLethal = outcome.IsLethal;
+                }
+            }
+
+            // 4) 评估棋盘动态陷阱地块（仅动态放置/生成的谜之物体、爆破专家、雷云、毒雾、敌方影子等，排除地图原生 LandType 地块）
+            if (options.EnableTrapLandRed &&
+                snapshot.LandTraps.Count > 0 &&
+                landHazardRules != null &&
+                landHazardRules.Count > 0 &&
+                (!options.TrapLandRedOnlyOnMyTurn || snapshot.IsMyTurn))
+            {
+                Dictionary<int, List<DamageEvent>> eventsByLand = null;
+                HashSet<long> seenUniqueIds = null;
+
+                for (int i = 0; i < snapshot.LandTraps.Count; i++)
+                {
+                    LandTrapInstanceSnapshot trap = snapshot.LandTraps[i];
+                    if (trap == null || trap.LandId < 0 || trap.DelayRound > 0)
+                        continue;
+
+                    if (trap.UniqueId != 0L)
+                    {
+                        if (seenUniqueIds == null)
+                            seenUniqueIds = new HashSet<long>();
+                        if (!seenUniqueIds.Add(trap.UniqueId))
+                            continue;
+                    }
+
+                    LandHazardRule rule = LethalRuleRegistry.TryMatchLandHazardRule(trap.SummonId, trap.BuffId, landHazardRules);
+                    if (rule == null || rule.BaseDamage <= 0)
+                        continue;
+                    if (rule.EnemyOwnerOnly && !trap.IsEnemyOwned)
+                        continue;
+
+                    if (eventsByLand == null)
+                        eventsByLand = new Dictionary<int, List<DamageEvent>>();
+
+                    if (!eventsByLand.TryGetValue(trap.LandId, out List<DamageEvent> landEvents))
+                    {
+                        landEvents = new List<DamageEvent>(2);
+                        eventsByLand[trap.LandId] = landEvents;
+                    }
+
+                    landEvents.Add(new DamageEvent(rule.BaseDamage, rule.Channel, HazardTiming.OnAction));
+                }
+
+                if (eventsByLand != null)
+                {
+                    foreach (KeyValuePair<int, List<DamageEvent>> kv in eventsByLand)
+                    {
+                        if (kv.Value.Count == 0)
+                            continue;
+
+                        SurvivalSimulationOutcome outcome = SimulateDamageSequence(
+                            snapshot.SelfHp,
+                            snapshot.SelfIsLockHp,
+                            snapshot.SelfEnergyNum,
+                            activeModifiers,
+                            kv.Value,
+                            onHitCtx);
+
+                        if (outcome.IsLethal)
+                        {
+                            result.LethalLandIds.Add(kv.Key);
+                        }
+                    }
                 }
             }
 

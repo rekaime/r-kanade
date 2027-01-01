@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 
 namespace DyingMessageMod
 {
@@ -176,11 +177,53 @@ namespace DyingMessageMod
     }
 
     /// <summary>
-    /// 当前版本全量审计后的默认规则注册表（表 A + 表 B）。
-    /// 后续新增畸变、卡牌、筹码或承伤 Buff 时只需在此追加声明条目，无需改动评估内核与 UI 代码。
+    /// 表 A-地格：声明式动态地格陷阱/附着物危害规则（仅限放置在地块上的召唤物/LandBuff，严格排除地图原生 LandType 地块）。
+    /// </summary>
+    public sealed class LandHazardRule
+    {
+        public readonly string Key;
+        public readonly int SummonId;
+        public readonly int BuffId;
+        public readonly int BaseDamage;
+        public readonly DamageChannel Channel;
+        public readonly bool EnemyOwnerOnly;
+
+        public LandHazardRule(
+            string key,
+            int summonId,
+            int buffId,
+            int baseDamage,
+            DamageChannel channel,
+            bool enemyOwnerOnly = false)
+        {
+            Key = key;
+            SummonId = summonId;
+            BuffId = buffId;
+            BaseDamage = baseDamage;
+            Channel = channel;
+            EnemyOwnerOnly = enemyOwnerOnly;
+        }
+    }
+
+    /// <summary>
+    /// 当前版本全量审计后的默认规则注册表（表 A + 表 A-地格 + 表 B）。
+    /// 后续新增畸变、卡牌、筹码、地格陷阱或承伤 Buff 时只需在此追加声明条目，无需改动评估内核与 UI 代码。
     /// </summary>
     public static class LethalRuleRegistry
     {
+        // 动态地格陷阱 Summon / LandBuff ID 常量（均已从 GameData_CN 核验，排除原生 LandType 地块）
+        public const int SummonBombExpertId = 2002;       // 爆破专家（卡牌 20018）：停留受 3 点伤害
+        public const int LandBuffBombExpertId = 200201;
+        public const int SummonGenericTrap3Id = 2004;     // 通用 3 伤地格陷阱：停留受 3 点伤害
+        public const int LandBuffGenericTrap3Id = 200401;
+        public const int SummonMysteryObjectId = 2005;    // 谜之物体 / 过期便当残留陷阱（晕船 60014 / 垃圾分类 10911 / 过期便当 20019）：停留受 3 点伤害
+        public const int LandBuffMysteryObjectId = 200501;
+        public const int SummonPoisonMistId = 2400;       // 毒雾（技能 103301 身体改造）：停留受 2 点伤害
+        public const int LandBuffPoisonMistId = 240001;
+        public const int SummonThundercloudId = 2401;     // 雷云（畸变 60013）：角色停留受 2 点伤害
+        public const int LandBuffThundercloudId = 240101;
+        public const int SummonTwinShadowId = 11111;      // 双生之影（墨影被动 11111）：仅敌方角色停留受 1 点伤害
+        public const int LandBuffTwinShadowId = 1111103;
         // 关键游戏配置 ID 常量（均已从 GameData_CN 核验）
         public const int MutatorRainstormId = 60007;      // 暴雨：使用效果牌时受到 1 点伤害
         public const int BuffRainstormId = 6000701;
@@ -308,6 +351,78 @@ namespace DyingMessageMod
                 timing: HazardTiming.OnAction,
                 requireHpAboveHalfMax: true),
         };
+
+        public static readonly LandHazardRule[] DefaultLandHazardRules = new LandHazardRule[]
+        {
+            new LandHazardRule(
+                key: "land_mystery_object",
+                summonId: SummonMysteryObjectId,
+                buffId: LandBuffMysteryObjectId,
+                baseDamage: 3,
+                channel: DamageChannel.TrapDamage,
+                enemyOwnerOnly: false),
+
+            new LandHazardRule(
+                key: "land_bomb_expert",
+                summonId: SummonBombExpertId,
+                buffId: LandBuffBombExpertId,
+                baseDamage: 3,
+                channel: DamageChannel.TrapDamage,
+                enemyOwnerOnly: false),
+
+            new LandHazardRule(
+                key: "land_thundercloud",
+                summonId: SummonThundercloudId,
+                buffId: LandBuffThundercloudId,
+                baseDamage: 2,
+                channel: DamageChannel.TrapDamage,
+                enemyOwnerOnly: false),
+
+            new LandHazardRule(
+                key: "land_poison_mist",
+                summonId: SummonPoisonMistId,
+                buffId: LandBuffPoisonMistId,
+                baseDamage: 2,
+                channel: DamageChannel.TrapDamage,
+                enemyOwnerOnly: false),
+
+            new LandHazardRule(
+                key: "land_twin_shadow",
+                summonId: SummonTwinShadowId,
+                buffId: LandBuffTwinShadowId,
+                baseDamage: 1,
+                channel: DamageChannel.TrapDamage,
+                enemyOwnerOnly: true),
+
+            new LandHazardRule(
+                key: "land_generic_trap_3",
+                summonId: SummonGenericTrap3Id,
+                buffId: LandBuffGenericTrap3Id,
+                baseDamage: 3,
+                channel: DamageChannel.TrapDamage,
+                enemyOwnerOnly: false),
+        };
+
+        public static LandHazardRule TryMatchLandHazardRule(
+            int summonId,
+            int buffId,
+            IReadOnlyList<LandHazardRule> rules)
+        {
+            if (rules == null || (summonId <= 0 && buffId <= 0))
+                return null;
+
+            for (int i = 0; i < rules.Count; i++)
+            {
+                LandHazardRule r = rules[i];
+                if (r == null)
+                    continue;
+                if (summonId > 0 && r.SummonId == summonId)
+                    return r;
+                if (buffId > 0 && r.BuffId == buffId)
+                    return r;
+            }
+            return null;
+        }
 
         public static readonly DamageModifierRule[] DefaultModifierRules = new DamageModifierRule[]
         {

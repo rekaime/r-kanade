@@ -24,6 +24,7 @@ namespace DyingMessageMod
         public List<UIHandCard_Button_Card> CardButtons;
         public UIHandCard_Com_Skill SkillCom;
         public Dictionary<long, Character> TeammateCharacters;
+        public Dictionary<int, UnitLand> TrapLandUnits;
     }
 
     /// <summary>
@@ -42,6 +43,9 @@ namespace DyingMessageMod
 
         private static readonly FieldInfo FieldBattleCurPlayerId =
             typeof(BattleLogic).GetField("CurPlayerId", PrivateInstance);
+
+        private static readonly FieldInfo FieldSummonLandDict =
+            typeof(SummonLogic).GetField("_landSummonDict", PrivateInstance);
 
         public static LiveMatchRiskFrame TryCapture()
         {
@@ -254,13 +258,98 @@ namespace DyingMessageMod
 
             snap.SherryHannaProtectionActive = sherryGuardActive;
 
+            // 7) 棋盘动态地格陷阱/附着物采集（仅来自 SummonLogic._landSummonDict，严格排除地图原生 LandType 地块）
+            Dictionary<int, UnitLand> trapLandUnits = null;
+            if (!inFight)
+            {
+                trapLandUnits = CollectDynamicLandTraps(battle, selfId, selfTeamId, snap.LandTraps);
+            }
+
             frame.InEligibleMatch = true;
             frame.Snapshot = snap;
             frame.HandCardPanel = handPanel;
             frame.CardButtons = cardButtons;
             frame.SkillCom = skillCom;
             frame.TeammateCharacters = teammateChars;
+            frame.TrapLandUnits = trapLandUnits;
             return frame;
+        }
+
+        private static Dictionary<int, UnitLand> CollectDynamicLandTraps(
+            BattleLogic battle,
+            long selfId,
+            long selfTeamId,
+            List<LandTrapInstanceSnapshot> outTraps)
+        {
+            if (battle == null || battle.summon == null || FieldSummonLandDict == null || outTraps == null)
+                return null;
+
+            Dictionary<long, LandBuffData> landSummonDict =
+                FieldSummonLandDict.GetValue(battle.summon) as Dictionary<long, LandBuffData>;
+            if (landSummonDict == null || landSummonDict.Count == 0)
+                return null;
+
+            if (!TryGetLandManagerSafe(out LandManager landMgr) || landMgr == null)
+                return null;
+
+            Dictionary<int, UnitLand> landUnits = null;
+            foreach (KeyValuePair<long, LandBuffData> kv in landSummonDict)
+            {
+                LandBuffData lbd = kv.Value;
+                if (lbd == null || lbd.buffData == null || lbd.LandId < 0)
+                    continue;
+
+                Buff b = lbd.buffData;
+                int buffId = b.BuffId;
+                int summonId = (b.Source != null && (int)b.Source.S == 4) ? b.Source.Id : 0;
+
+                // 一次性陷阱触发后宿主 HideSummon()->CloseSummon() 会将 Summon 置空但暂留于 _landSummonDict；
+                // CreateSummon->AddSummon 在 await 前即同步写入 Summon，故 FinishSummon && Summon==null 唯一标识已销毁的陷阱
+                if (summonId > 0 && lbd.FinishSummon && lbd.Summon == null)
+                    continue;
+
+                // 仅采集表 A-地格已登记的动态陷阱（自然排除路障、金币、增益、魔渊减速区及一切原生 LandType 地块）
+                if (LethalRuleRegistry.TryMatchLandHazardRule(summonId, buffId, LethalRuleRegistry.DefaultLandHazardRules) == null)
+                    continue;
+
+                UnitLand unitLand = landMgr.GetLandById(lbd.LandId);
+                if (!IsUnityObjectAliveSafe(unitLand) || unitLand.Disable)
+                    continue;
+
+                bool isEnemyOwned = IsLandBuffEnemyOwned(lbd, selfId, selfTeamId);
+                outTraps.Add(new LandTrapInstanceSnapshot(
+                    uniqueId: lbd.UniqueId,
+                    landId: lbd.LandId,
+                    summonId: summonId,
+                    buffId: buffId,
+                    delayRound: b.DelayRound,
+                    isEnemyOwned: isEnemyOwned));
+
+                if (landUnits == null)
+                    landUnits = new Dictionary<int, UnitLand>();
+                landUnits[lbd.LandId] = unitLand;
+            }
+
+            return landUnits;
+        }
+
+        private static bool IsLandBuffEnemyOwned(LandBuffData lbd, long selfId, long selfTeamId)
+        {
+            if (lbd == null)
+                return false;
+
+            BattlePlayerData owner = lbd.TryGetBuffOwner();
+            if (owner == null || owner.player == null)
+                return false;
+
+            long ownerId = owner.player.Id;
+            if (ownerId == selfId)
+                return false;
+
+            if (selfTeamId > 0 && owner.player.TeamId == selfTeamId)
+                return false;
+
+            return true;
         }
 
         private static List<UIHandCard_Button_Card> ReadHandCardButtons(HandCardPanel panel)

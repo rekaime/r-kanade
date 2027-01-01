@@ -11,7 +11,9 @@ namespace DyingMessageMod
         public bool EnableCardRed { get; private set; } = true;
         public bool EnableTeammateRed { get; private set; } = true;
         public bool EnableSkillRed { get; private set; } = true;
+        public bool EnableTrapLandRed { get; private set; } = true;
         public bool TeammateRedOnlyOnMyTurn { get; private set; } = true;
+        public bool TrapLandRedOnlyOnMyTurn { get; private set; } = true;
         public bool HandCardOnlyWhenUsable { get; private set; } = true;
 
         [ModConfigDefaults]
@@ -41,9 +43,19 @@ namespace DyingMessageMod
                 ConfigDoc.Of("致死主动技能泛红：释放自身主动技能将导致自身阵亡时，技能按钮泛红"));
 
             config.SetDefault(
+                "enableTrapLandRed",
+                true,
+                ConfigDoc.Of("致死陷阱地块泛红：棋盘上存在谜之物体、爆破专家、雷云、毒雾、敌方影子等动态陷阱且停留将致死时，为对应地块包红圈与半透明红罩（不含天降横祸等原生地块）"));
+
+            config.SetDefault(
                 "teammateRedOnlyOnMyTurn",
                 true,
                 ConfigDoc.Of("队友泛红仅在本机行动回合显示（关闭后只要本机存活且经过队友致死即持续泛红）"));
+
+            config.SetDefault(
+                "trapLandRedOnlyOnMyTurn",
+                true,
+                ConfigDoc.Of("陷阱地块泛红仅在本机行动回合显示（关闭后只要本机存活且停留该陷阱格致死即全对局持续高亮）"));
 
             config.SetDefault(
                 "handCardOnlyWhenUsable",
@@ -60,7 +72,9 @@ namespace DyingMessageMod
             EnableCardRed = config.GetBool("enableCardRed", true);
             EnableTeammateRed = config.GetBool("enableTeammateRed", true);
             EnableSkillRed = config.GetBool("enableSkillRed", true);
+            EnableTrapLandRed = config.GetBool("enableTrapLandRed", true);
             TeammateRedOnlyOnMyTurn = config.GetBool("teammateRedOnlyOnMyTurn", true);
+            TrapLandRedOnlyOnMyTurn = config.GetBool("trapLandRedOnlyOnMyTurn", true);
             HandCardOnlyWhenUsable = config.GetBool("handCardOnlyWhenUsable", true);
         }
     }
