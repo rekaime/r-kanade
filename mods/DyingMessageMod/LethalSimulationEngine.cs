@@ -146,21 +146,130 @@ namespace DyingMessageMod
     }
 
     /// <summary>
-    /// 局内全触发源评估结果（仅保留泛红集合，不生成 UI 文本）。
+    /// 触发源告警级别（互斥分层，同时开启时 Lethal 严格高于 Warning）：
+    /// - None：无扣血风险（含减伤/护盾/免疫/安全气囊归 0 或 1 血锁血不掉血）
+    /// - Warning：橙色警告（本次触发将造成实际净扣血，不判断致死）
+    /// - Lethal：红色致命（本次触发将导致本机角色阵亡）
+    /// </summary>
+    public enum AlertSeverity
+    {
+        None = 0,
+        Warning = 1,
+        Lethal = 2,
+    }
+
+    /// <summary>
+    /// 局内全触发源评估结果（红/橙两集合严格互斥，红色优先，不生成 UI 文本）。
     /// </summary>
     public sealed class LethalEvaluationResult
     {
         public readonly HashSet<int> LethalCardGuids = new HashSet<int>();
+        public readonly HashSet<int> WarningCardGuids = new HashSet<int>();
         public readonly HashSet<long> LethalTeammateIds = new HashSet<long>();
+        public readonly HashSet<long> WarningTeammateIds = new HashSet<long>();
         public readonly HashSet<int> LethalLandIds = new HashSet<int>();
+        public readonly HashSet<int> WarningLandIds = new HashSet<int>();
         public bool IsActiveSkillLethal;
+        public bool IsActiveSkillWarning;
+
+        public AlertSeverity ActiveSkillSeverity =>
+            IsActiveSkillLethal ? AlertSeverity.Lethal :
+            IsActiveSkillWarning ? AlertSeverity.Warning :
+            AlertSeverity.None;
+
+        public bool HasAnyCardAlerts => LethalCardGuids.Count > 0 || WarningCardGuids.Count > 0;
+        public bool HasAnyTeammateAlerts => LethalTeammateIds.Count > 0 || WarningTeammateIds.Count > 0;
+        public bool HasAnyLandAlerts => LethalLandIds.Count > 0 || WarningLandIds.Count > 0;
+
+        public AlertSeverity GetCardSeverity(int guid)
+        {
+            if (LethalCardGuids.Contains(guid))
+                return AlertSeverity.Lethal;
+            if (WarningCardGuids.Contains(guid))
+                return AlertSeverity.Warning;
+            return AlertSeverity.None;
+        }
+
+        public AlertSeverity GetTeammateSeverity(long playerId)
+        {
+            if (LethalTeammateIds.Contains(playerId))
+                return AlertSeverity.Lethal;
+            if (WarningTeammateIds.Contains(playerId))
+                return AlertSeverity.Warning;
+            return AlertSeverity.None;
+        }
+
+        public AlertSeverity GetLandSeverity(int landId)
+        {
+            if (LethalLandIds.Contains(landId))
+                return AlertSeverity.Lethal;
+            if (WarningLandIds.Contains(landId))
+                return AlertSeverity.Warning;
+            return AlertSeverity.None;
+        }
+
+        public void RecordCard(int guid, AlertSeverity severity)
+        {
+            if (severity == AlertSeverity.Lethal)
+            {
+                WarningCardGuids.Remove(guid);
+                LethalCardGuids.Add(guid);
+            }
+            else if (severity == AlertSeverity.Warning && !LethalCardGuids.Contains(guid))
+            {
+                WarningCardGuids.Add(guid);
+            }
+        }
+
+        public void RecordTeammate(long playerId, AlertSeverity severity)
+        {
+            if (severity == AlertSeverity.Lethal)
+            {
+                WarningTeammateIds.Remove(playerId);
+                LethalTeammateIds.Add(playerId);
+            }
+            else if (severity == AlertSeverity.Warning && !LethalTeammateIds.Contains(playerId))
+            {
+                WarningTeammateIds.Add(playerId);
+            }
+        }
+
+        public void RecordLand(int landId, AlertSeverity severity)
+        {
+            if (severity == AlertSeverity.Lethal)
+            {
+                WarningLandIds.Remove(landId);
+                LethalLandIds.Add(landId);
+            }
+            else if (severity == AlertSeverity.Warning && !LethalLandIds.Contains(landId))
+            {
+                WarningLandIds.Add(landId);
+            }
+        }
+
+        public void RecordActiveSkill(AlertSeverity severity)
+        {
+            if (severity == AlertSeverity.Lethal)
+            {
+                IsActiveSkillLethal = true;
+                IsActiveSkillWarning = false;
+            }
+            else if (severity == AlertSeverity.Warning && !IsActiveSkillLethal)
+            {
+                IsActiveSkillWarning = true;
+            }
+        }
 
         public void Clear()
         {
             LethalCardGuids.Clear();
+            WarningCardGuids.Clear();
             LethalTeammateIds.Clear();
+            WarningTeammateIds.Clear();
             LethalLandIds.Clear();
+            WarningLandIds.Clear();
             IsActiveSkillLethal = false;
+            IsActiveSkillWarning = false;
         }
     }
 
@@ -169,6 +278,8 @@ namespace DyingMessageMod
     /// </summary>
     public struct EvaluationOptions
     {
+        public bool EnableLethalRed;
+        public bool EnableDamageWarning;
         public bool EnableCardRed;
         public bool EnableTeammateRed;
         public bool EnableSkillRed;
@@ -181,6 +292,8 @@ namespace DyingMessageMod
         {
             return new EvaluationOptions
             {
+                EnableLethalRed = true,
+                EnableDamageWarning = true,
                 EnableCardRed = true,
                 EnableTeammateRed = true,
                 EnableSkillRed = true,
@@ -253,10 +366,14 @@ namespace DyingMessageMod
             if (snapshot == null || snapshot.SelfHp <= 0)
                 return result;
 
+            if (!options.EnableLethalRed && !options.EnableDamageWarning)
+                return result;
+
             List<ActiveModifierInstance> activeModifiers = CollectActiveModifiers(snapshot, modifierRules);
 
-            // 若存在全局锁血（PreventDeath），则任何触发源均不会致死
-            if (HasPreventDeath(activeModifiers))
+            // 若存在全局锁血（PreventDeath）且未开启扣血橙色警告，则任何触发源均不会致死，可直接返回；
+            // 若开启了扣血橙色警告，仍需跑完伤害模拟以判定是否发生实际净掉血（如 5 血锁血掉到 1 血亮橙，1 血锁血不掉血不亮）
+            if (HasPreventDeath(activeModifiers) && !options.EnableDamageWarning)
                 return result;
 
             OnHitDerivedContext onHitCtx = BuildOnHitDerivedContext(snapshot);
@@ -301,9 +418,10 @@ namespace DyingMessageMod
                         cardEvents,
                         onHitCtx);
 
-                    if (outcome.IsLethal)
+                    AlertSeverity severity = ResolveSeverity(snapshot.SelfHp, outcome, options);
+                    if (severity != AlertSeverity.None)
                     {
-                        result.LethalCardGuids.Add(card.Guid);
+                        result.RecordCard(card.Guid, severity);
                     }
                 }
             }
@@ -330,14 +448,15 @@ namespace DyingMessageMod
                         teammateEvents,
                         onHitCtx);
 
-                    if (outcome.IsLethal)
+                    AlertSeverity severity = ResolveSeverity(snapshot.SelfHp, outcome, options);
+                    if (severity != AlertSeverity.None)
                     {
                         for (int i = 0; i < snapshot.Teammates.Count; i++)
                         {
                             TeammateUnitSnapshot mate = snapshot.Teammates[i];
                             if (mate != null && mate.IsAlive && mate.PlayerId != snapshot.SelfPlayerId)
                             {
-                                result.LethalTeammateIds.Add(mate.PlayerId);
+                                result.RecordTeammate(mate.PlayerId, severity);
                             }
                         }
                     }
@@ -366,7 +485,8 @@ namespace DyingMessageMod
                         skillEvents,
                         onHitCtx);
 
-                    result.IsActiveSkillLethal = outcome.IsLethal;
+                    AlertSeverity severity = ResolveSeverity(snapshot.SelfHp, outcome, options);
+                    result.RecordActiveSkill(severity);
                 }
             }
 
@@ -427,15 +547,32 @@ namespace DyingMessageMod
                             kv.Value,
                             onHitCtx);
 
-                        if (outcome.IsLethal)
+                        AlertSeverity severity = ResolveSeverity(snapshot.SelfHp, outcome, options);
+                        if (severity != AlertSeverity.None)
                         {
-                            result.LethalLandIds.Add(kv.Key);
+                            result.RecordLand(kv.Key, severity);
                         }
                     }
                 }
             }
 
             return result;
+        }
+
+        private static AlertSeverity ResolveSeverity(
+            int startHp,
+            SurvivalSimulationOutcome outcome,
+            EvaluationOptions options)
+        {
+            // 同时开启时红色（致死 Error）严格优先于橙色（扣血 Warning）
+            if (options.EnableLethalRed && outcome.IsLethal)
+                return AlertSeverity.Lethal;
+
+            // 橙色警告按“经过完整减伤/免疫/护盾/气囊/锁血结算后实际会净掉血”判定
+            if (options.EnableDamageWarning && (startHp - outcome.RemainingHp) > 0)
+                return AlertSeverity.Warning;
+
+            return AlertSeverity.None;
         }
 
         private static OnHitDerivedContext BuildOnHitDerivedContext(MatchRiskSnapshot snapshot)
@@ -904,7 +1041,7 @@ namespace DyingMessageMod
 
     /// <summary>
     /// 棋盘角色 3D 轮廓所有权仲裁策略（纯逻辑，零 Unity 依赖）：
-    /// 确保死亡讯息的红色轮廓在原生 Mark 悬停、选人/选怪窗打开、离场或异步加载竞态下绝不污染宿主状态。
+    /// 支持 None / Warning（橙）/ Lethal（红）三态平滑切换，确保在原生 Mark 悬停、选人/选怪窗打开、离场或异步加载竞态下绝不污染宿主状态。
     /// </summary>
     public enum OutlineSyncAction
     {
@@ -912,6 +1049,7 @@ namespace DyingMessageMod
         ApplyRed = 1,
         ClearOutline = 2,
         ReleaseOwnershipOnly = 3,
+        ApplyWarning = 4,
     }
 
     public static class TeammateOutlinePolicy
@@ -924,33 +1062,52 @@ namespace DyingMessageMod
             bool outlineLoadInFlight,
             bool redCurrentlyApplied)
         {
+            return DecideSyncAction(
+                wantRed ? AlertSeverity.Lethal : AlertSeverity.None,
+                nativeMarked,
+                externalModalYield,
+                modOwnsOutline,
+                outlineLoadInFlight,
+                redCurrentlyApplied ? AlertSeverity.Lethal : AlertSeverity.None);
+        }
+
+        public static OutlineSyncAction DecideSyncAction(
+            AlertSeverity desiredSeverity,
+            bool nativeMarked,
+            bool externalModalYield,
+            bool modOwnsOutline,
+            bool outlineLoadInFlight,
+            AlertSeverity appliedSeverity)
+        {
             if (nativeMarked)
             {
-                // 宿主 CharacterAnimator.Marked 已接管该角色轮廓（橙色），仅让权绝不误关
+                // 宿主 CharacterAnimator.Marked 已接管该角色轮廓（原版橙色），仅让权绝不误关
                 return modOwnsOutline ? OutlineSyncAction.ReleaseOwnershipOnly : OutlineSyncAction.None;
             }
 
             if (externalModalYield)
             {
-                // Mark 模式开启（未悬停本角色）或选人/选怪窗打开时，主动清掉本 Mod 红色轮廓再让权，防止红边永久残留
+                // Mark 模式开启（未悬停本角色）或选人/选怪窗打开时，主动清掉本 Mod 轮廓再让权，防止残留
                 return modOwnsOutline ? OutlineSyncAction.ClearOutline : OutlineSyncAction.None;
             }
 
-            if (!wantRed)
+            if (desiredSeverity == AlertSeverity.None)
             {
                 return modOwnsOutline ? OutlineSyncAction.ClearOutline : OutlineSyncAction.None;
             }
 
             if (outlineLoadInFlight)
             {
-                // 首次材质异步加载在途时不重发，防止材质加载风暴
+                // 首次材质异步加载在途时不重发，防止材质加载风暴（落地后由 DecideAsyncCompletionAction 纠正色值）
                 return OutlineSyncAction.None;
             }
 
-            if (modOwnsOutline && redCurrentlyApplied)
+            if (modOwnsOutline && appliedSeverity == desiredSeverity)
                 return OutlineSyncAction.None;
 
-            return OutlineSyncAction.ApplyRed;
+            return desiredSeverity == AlertSeverity.Lethal
+                ? OutlineSyncAction.ApplyRed
+                : OutlineSyncAction.ApplyWarning;
         }
 
         public static OutlineSyncAction DecideAsyncCompletionAction(
@@ -964,20 +1121,51 @@ namespace DyingMessageMod
             int expectedOpVersion,
             int currentOpVersion)
         {
+            return DecideAsyncCompletionAction(
+                expectedSession,
+                currentSession,
+                presenterActive,
+                nativeMarked,
+                externalModalYield,
+                modOwnsOutline,
+                wantRed ? AlertSeverity.Lethal : AlertSeverity.None,
+                AlertSeverity.Lethal,
+                expectedOpVersion,
+                currentOpVersion);
+        }
+
+        public static OutlineSyncAction DecideAsyncCompletionAction(
+            int expectedSession,
+            int currentSession,
+            bool presenterActive,
+            bool nativeMarked,
+            bool externalModalYield,
+            bool modOwnsOutline,
+            AlertSeverity desiredSeverity,
+            AlertSeverity inFlightSeverity,
+            int expectedOpVersion,
+            int currentOpVersion)
+        {
             if (nativeMarked)
             {
                 // 异步加载刚落地可能覆盖了原生 Mark 橙色，放弃所有权并恢复原版橙色
                 return OutlineSyncAction.ReleaseOwnershipOnly;
             }
 
-            if (externalModalYield || expectedSession != currentSession || !presenterActive || !modOwnsOutline || !wantRed)
+            if (externalModalYield ||
+                expectedSession != currentSession ||
+                !presenterActive ||
+                !modOwnsOutline ||
+                desiredSeverity == AlertSeverity.None)
             {
                 return OutlineSyncAction.ClearOutline;
             }
 
-            if (expectedOpVersion != currentOpVersion)
+            if (expectedOpVersion != currentOpVersion || inFlightSeverity != desiredSeverity)
             {
-                return OutlineSyncAction.ApplyRed;
+                return desiredSeverity == AlertSeverity.Lethal
+                    ? OutlineSyncAction.ApplyRed
+                    : OutlineSyncAction.ApplyWarning;
             }
 
             return OutlineSyncAction.None;

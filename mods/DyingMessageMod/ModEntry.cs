@@ -22,9 +22,10 @@ namespace DyingMessageMod
     }
 
     /// <summary>
-    /// 死亡讯息 v1.1.0：
-    /// 通用触发源致死纯泛红预警（覆盖手牌效果牌/自伤牌、棋盘存活队友、自伤主动技能与动态地格陷阱；
-    /// 自动结算畸变组件、筹码、狂暴/标记/易伤、各类持续与一次性减伤护盾、陷阱免疫、锁血与安全气囊）。
+    /// 死亡讯息 v1.0.0：
+    /// 通用触发源双级（扣血橙 Warning / 致死红 Error）纯色彩预警，红优先于橙；
+    /// 覆盖手牌效果牌/自伤牌、棋盘存活队友、自伤主动技能与动态地格陷阱，
+    /// 自动结算畸变组件、筹码、狂暴/标记/易伤、各类持续与一次性减伤护盾、陷阱免疫、锁血与安全气囊。
     /// </summary>
     public sealed class DyingMessageController : ModBase
     {
@@ -65,10 +66,10 @@ namespace DyingMessageMod
         private bool _circuitBroken;
 
         public override string Name => "死亡讯息";
-        public override string Version => "1.1.0";
+        public override string Version => "1.0.0";
         public override string Author => "rekaime";
         public override string Description =>
-            "当手牌、主动技能、棋盘队友或动态陷阱地块等触发源下次触发将导致自身阵亡时，为对应触发源泛红预警（综合计算畸变、筹码、自伤牌、地格陷阱与增伤/减伤/护盾/锁血）。";
+            "隔壁家哥哥一滴血的时候吃汉堡，触发了畸变组件的效果牌扣血倒下了，你可千万别学他。";
 
         public DyingMessageController()
         {
@@ -110,16 +111,15 @@ namespace DyingMessageMod
             }
 
             Log.Info(string.Format(
-                "死亡讯息 v{0} 已就绪（enabled={1}，手牌={2}[仅可用={3}]，队友={4}[仅本机回合={5}]，主动技={6}，陷阱格={7}[仅本机回合={8}]）。",
+                "死亡讯息 v{0} 已就绪（enabled={1}，致死红={2}，扣血橙={3}，手牌={4}，友伤={5}，主动技能={6}，地块={7}）。",
                 Version,
                 _cfg.Enabled,
-                _cfg.EnableCardRed,
-                _cfg.HandCardOnlyWhenUsable,
-                _cfg.EnableTeammateRed,
-                _cfg.TeammateRedOnlyOnMyTurn,
-                _cfg.EnableSkillRed,
-                _cfg.EnableTrapLandRed,
-                _cfg.TrapLandRedOnlyOnMyTurn));
+                _cfg.EnableLethalAlert,
+                _cfg.EnableDamageWarning,
+                _cfg.EnableCardAlert,
+                _cfg.EnableTeammateAlert,
+                _cfg.EnableSkillAlert,
+                _cfg.EnableTrapLandAlert));
         }
 
         public override void OnConfigChanged()
@@ -240,30 +240,31 @@ namespace DyingMessageMod
 
             EvaluationOptions opt = new EvaluationOptions
             {
-                EnableCardRed = _cfg.EnableCardRed,
-                EnableTeammateRed = _cfg.EnableTeammateRed,
-                EnableSkillRed = _cfg.EnableSkillRed,
-                EnableTrapLandRed = _cfg.EnableTrapLandRed,
-                TeammateRedOnlyOnMyTurn = _cfg.TeammateRedOnlyOnMyTurn,
-                TrapLandRedOnlyOnMyTurn = _cfg.TrapLandRedOnlyOnMyTurn,
-                HandCardOnlyWhenUsable = _cfg.HandCardOnlyWhenUsable,
+                EnableLethalRed = _cfg.EnableLethalAlert,
+                EnableDamageWarning = _cfg.EnableDamageWarning,
+                EnableCardRed = _cfg.EnableCardAlert,
+                EnableTeammateRed = _cfg.EnableTeammateAlert,
+                EnableSkillRed = _cfg.EnableSkillAlert,
+                EnableTrapLandRed = _cfg.EnableTrapLandAlert,
+                TeammateRedOnlyOnMyTurn = true,
+                TrapLandRedOnlyOnMyTurn = true,
+                HandCardOnlyWhenUsable = true,
             };
 
             LethalEvaluationResult result = LethalSimulationEngine.Evaluate(frame.Snapshot, opt);
 
             _cardPresenter.Sync(
                 frame.CardButtons,
-                result.LethalCardGuids,
-                frame.SkillCom,
-                result.IsActiveSkillLethal);
+                result,
+                frame.SkillCom);
 
             _teammatePresenter?.Sync(
                 frame.TeammateCharacters,
-                result.LethalTeammateIds);
+                result);
 
             _trapLandPresenter?.Sync(
                 frame.TrapLandUnits,
-                result.LethalLandIds);
+                result);
         }
 
         private void ActivateRuntimeHooks()

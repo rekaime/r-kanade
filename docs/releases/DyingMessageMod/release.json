@@ -1,0 +1,26 @@
+{
+  "modId": "DyingMessageMod",
+  "tags": [
+    "UI",
+    "辅助",
+    "体验优化"
+  ],
+  "summaryOverride": "",
+  "forge": {
+    "workUrl": "https://forge.hiynet.com/mods/DyingMessageMod",
+    "repositoryUrl": "https://github.com/rekaime/r-kanade",
+    "hostedOnForge": true,
+    "published": false
+  },
+  "cover": "cover.png",
+  "media": [],
+  "changelog": [
+    {
+      "version": "1.0.0",
+      "notes": [
+        "发布一个 mod",
+        "偷偷啃一口企鹅咪"
+      ]
+    }
+  ]
+}

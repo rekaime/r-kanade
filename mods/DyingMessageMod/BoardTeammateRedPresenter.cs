@@ -14,10 +14,11 @@ using UnityEngine;
 namespace DyingMessageMod
 {
     /// <summary>
-    /// 棋盘存活队友纯泛红呈现器：
-    /// - 优先复用宿主原生 3D 轮廓描边（CharacterOutlineController.SetOutline HDR 红色），严格追踪所有权与在途异步版本戳；
+    /// 棋盘存活队友双级轮廓呈现器（红色 Lethal 致死 / 琥珀金橙 Warning 扣血）：
+    /// - 优先复用宿主原生 3D 轮廓描边（CharacterOutlineController.SetOutline），严格追踪所有权、色值与在途异步版本戳；
+    /// - 警告色选用偏亮琥珀金橙 (1.90, 1.05, 0.08)，与游戏原版 MarkManager 橙色 (1.741, 0.605, 0) 在肉眼及色值校验上均清晰区分；
     /// - 当原生 MarkManager 悬停/标记、或选人/选怪窗口开启时立即让权，绝不干扰原版或其他 Mod 高亮；
-    /// - 缺少原生轮廓组件或材质异常时自动降级为纯红色 2D 圆角框（零文本、touchable=false）。
+    /// - 缺少原生轮廓组件或材质异常时自动降级为同色 2D 圆角框（零文本、touchable=false）。
     /// </summary>
     internal sealed class BoardTeammateRedPresenter
     {
@@ -29,13 +30,17 @@ namespace DyingMessageMod
         private const float FallbackLineWidth = 4f;
         private const float SizeEpsilon = 1.5f;
 
-        // HDR 鲜红色轮廓（与游戏原版 Mark 橙色同级 HDR 强度）
+        // HDR 鲜红色轮廓（Error / 致死级）
         private static readonly Color OutlineRedColor = new Color(1.95f, 0.14f, 0.14f, 1.0f);
+        // HDR 琥珀金橙轮廓（Warning / 扣血级；与原版 Mark 橙色 G=0.605 拉开明显色距，视觉及所有权判定零歧义）
+        private static readonly Color OutlineWarningColor = new Color(1.90f, 1.05f, 0.08f, 1.0f);
         // 原版 MarkManager HDR 橙色（用于异步竞态落地时还原）
         private static readonly Color NativeMarkOrangeColor = new Color(1.741101f, 0.6051623f, 0.0f, 1.0f);
 
-        private static readonly Color FallbackBorderColor = new Color(1.00f, 0.16f, 0.16f, 0.94f);
-        private static readonly Color FallbackFillColor = new Color(0.95f, 0.08f, 0.08f, 0.16f);
+        private static readonly Color FallbackRedBorderColor = new Color(1.00f, 0.16f, 0.16f, 0.94f);
+        private static readonly Color FallbackRedFillColor = new Color(0.95f, 0.08f, 0.08f, 0.16f);
+        private static readonly Color FallbackWarningBorderColor = new Color(1.00f, 0.62f, 0.14f, 0.90f);
+        private static readonly Color FallbackWarningFillColor = new Color(0.92f, 0.44f, 0.05f, 0.13f);
 
         private const BindingFlags PrivateInstance = BindingFlags.NonPublic | BindingFlags.Instance;
 
@@ -65,11 +70,13 @@ namespace DyingMessageMod
             public bool HasNativeOutline;
             public bool ModOwnsOutline;
             public bool OutlineLoadInFlight;
-            public bool RedApplied;
-            public bool DesiredRed;
+            public AlertSeverity InFlightSeverity;
+            public AlertSeverity AppliedSeverity;
+            public AlertSeverity DesiredSeverity;
             public int OutlineOpVersion;
             public List<Renderer> CachedRenderers;
             public GGraph FallbackFrame;
+            public AlertSeverity LastFallbackSeverity;
             public float LastFallbackW;
             public float LastFallbackH;
         }
@@ -96,7 +103,7 @@ namespace DyingMessageMod
                 foreach (KeyValuePair<long, TeammateSlot> kv in _slots)
                 {
                     TeammateSlot slot = kv.Value;
-                    if (slot != null && slot.DesiredRed && !slot.HasNativeOutline)
+                    if (slot != null && slot.DesiredSeverity != AlertSeverity.None && !slot.HasNativeOutline)
                         return true;
                 }
                 return false;
@@ -105,7 +112,7 @@ namespace DyingMessageMod
 
         public void Sync(
             Dictionary<long, Character> teammateCharacters,
-            HashSet<long> lethalTeammateIds)
+            LethalEvaluationResult result)
         {
             _active = true;
 
@@ -133,27 +140,20 @@ namespace DyingMessageMod
             }
             _staleIdsScratch.Clear();
 
-            // 2) 为致死集合中尚未登记的存活队友建槽
-            if (teammateCharacters != null && lethalTeammateIds != null)
+            // 2) 为告警集合（红 + 橙）中尚未登记的存活队友建槽
+            if (teammateCharacters != null && result != null && result.HasAnyTeammateAlerts)
             {
-                foreach (long pid in lethalTeammateIds)
-                {
-                    if (_slots.ContainsKey(pid))
-                        continue;
-                    if (!teammateCharacters.TryGetValue(pid, out Character ch) || !IsUnityObjectAliveSafe(ch))
-                        continue;
-
-                    _slots[pid] = CreateSlot(pid, ch);
-                }
+                EnsureSlotsForIds(teammateCharacters, result.LethalTeammateIds);
+                EnsureSlotsForIds(teammateCharacters, result.WarningTeammateIds);
             }
 
-            // 3) 同步每个槽位的 3D 红轮廓或 2D 兜底框
+            // 3) 同步每个槽位的 3D 轮廓（红 / 橙）或 2D 兜底框
             bool anyFallbackVisible = false;
             foreach (KeyValuePair<long, TeammateSlot> kv in _slots)
             {
                 TeammateSlot slot = kv.Value;
-                bool wantRed = lethalTeammateIds != null && lethalTeammateIds.Contains(kv.Key);
-                slot.DesiredRed = wantRed;
+                AlertSeverity desiredSeverity = result != null ? result.GetTeammateSeverity(kv.Key) : AlertSeverity.None;
+                slot.DesiredSeverity = desiredSeverity;
 
                 bool nativeMarked = IsNativeMarkedSafe(slot.Animator);
                 bool externalModalYield = globalExternalModal;
@@ -161,13 +161,13 @@ namespace DyingMessageMod
                 if (slot.HasNativeOutline && IsUnityObjectAliveSafe(slot.OutlineController))
                 {
                     HideFallbackFrame(slot);
-                    SyncSlotNativeOutline(slot, wantRed, nativeMarked, externalModalYield);
+                    SyncSlotNativeOutline(slot, desiredSeverity, nativeMarked, externalModalYield);
                 }
                 else
                 {
-                    if (wantRed && !nativeMarked && !externalModalYield)
+                    if (desiredSeverity != AlertSeverity.None && !nativeMarked && !externalModalYield)
                     {
-                        if (UpdateFallbackFrame(slot))
+                        if (UpdateFallbackFrame(slot, desiredSeverity))
                         {
                             anyFallbackVisible = true;
                         }
@@ -203,7 +203,7 @@ namespace DyingMessageMod
                     continue;
 
                 bool externalActive = globalExternalModal || IsNativeMarkedSafe(slot.Animator);
-                if (slot.DesiredRed && !externalActive && UpdateFallbackFrame(slot))
+                if (slot.DesiredSeverity != AlertSeverity.None && !externalActive && UpdateFallbackFrame(slot, slot.DesiredSeverity))
                 {
                     anyVisible = true;
                 }
@@ -239,6 +239,22 @@ namespace DyingMessageMod
             _fallbackLayer = null;
         }
 
+        private void EnsureSlotsForIds(Dictionary<long, Character> teammateCharacters, HashSet<long> ids)
+        {
+            if (ids == null || ids.Count == 0)
+                return;
+
+            foreach (long pid in ids)
+            {
+                if (_slots.ContainsKey(pid))
+                    continue;
+                if (!teammateCharacters.TryGetValue(pid, out Character ch) || !IsUnityObjectAliveSafe(ch))
+                    continue;
+
+                _slots[pid] = CreateSlot(pid, ch);
+            }
+        }
+
         private TeammateSlot CreateSlot(long playerId, Character ch)
         {
             CharacterAnimator anim = ResolveCharacterAnimatorSafe(ch);
@@ -250,29 +266,34 @@ namespace DyingMessageMod
                 Animator = anim,
                 OutlineController = ctrl,
                 HasNativeOutline = IsUnityObjectAliveSafe(ctrl),
+                LastFallbackSeverity = AlertSeverity.None,
                 LastFallbackW = -1f,
                 LastFallbackH = -1f,
             };
         }
 
-        private void SyncSlotNativeOutline(TeammateSlot slot, bool wantRed, bool nativeMarked, bool externalModalYield)
+        private void SyncSlotNativeOutline(
+            TeammateSlot slot,
+            AlertSeverity desiredSeverity,
+            bool nativeMarked,
+            bool externalModalYield)
         {
             if (slot == null || !IsUnityObjectAliveSafe(slot.OutlineController))
                 return;
 
             OutlineSyncAction action = TeammateOutlinePolicy.DecideSyncAction(
-                wantRed,
+                desiredSeverity,
                 nativeMarked,
                 externalModalYield,
                 slot.ModOwnsOutline,
                 slot.OutlineLoadInFlight,
-                slot.RedApplied);
+                slot.AppliedSeverity);
 
             switch (action)
             {
                 case OutlineSyncAction.ReleaseOwnershipOnly:
                     slot.ModOwnsOutline = false;
-                    slot.RedApplied = false;
+                    slot.AppliedSeverity = AlertSeverity.None;
                     slot.OutlineOpVersion++;
                     break;
 
@@ -281,12 +302,16 @@ namespace DyingMessageMod
                     break;
 
                 case OutlineSyncAction.ApplyRed:
-                    ApplySlotRedOutline(slot);
+                    ApplySlotOutline(slot, AlertSeverity.Lethal);
+                    break;
+
+                case OutlineSyncAction.ApplyWarning:
+                    ApplySlotOutline(slot, AlertSeverity.Warning);
                     break;
             }
         }
 
-        private void ApplySlotRedOutline(TeammateSlot slot)
+        private void ApplySlotOutline(TeammateSlot slot, AlertSeverity targetSeverity)
         {
             CharacterOutlineController ctrl = slot.OutlineController;
             if (!IsUnityObjectAliveSafe(ctrl))
@@ -297,10 +322,11 @@ namespace DyingMessageMod
 
             int expectedSession = _sessionVersion;
             int expectedOp = slot.OutlineOpVersion;
+            Color targetColor = ResolveOutlineColor(targetSeverity);
 
             try
             {
-                UniTask.Awaiter awaiter = StartSetOutlineSafe(ctrl, true, OutlineRedColor);
+                UniTask.Awaiter awaiter = StartSetOutlineSafe(ctrl, true, targetColor);
                 if (awaiter.IsCompleted)
                 {
                     CompleteAwaiterSafe(awaiter);
@@ -310,13 +336,15 @@ namespace DyingMessageMod
                         return;
                     }
                     slot.OutlineLoadInFlight = false;
-                    slot.RedApplied = true;
+                    slot.InFlightSeverity = AlertSeverity.None;
+                    slot.AppliedSeverity = targetSeverity;
                     return;
                 }
 
                 slot.OutlineLoadInFlight = true;
-                slot.RedApplied = false;
-                awaiter.OnCompleted(() => OnOutlineAsyncCompleted(ctrl, slot.Animator, slot, expectedSession, expectedOp, awaiter));
+                slot.InFlightSeverity = targetSeverity;
+                slot.AppliedSeverity = AlertSeverity.None;
+                awaiter.OnCompleted(() => OnOutlineAsyncCompleted(ctrl, slot.Animator, slot, targetSeverity, expectedSession, expectedOp, awaiter));
             }
             catch (Exception ex)
             {
@@ -328,11 +356,13 @@ namespace DyingMessageMod
             CharacterOutlineController ctrl,
             CharacterAnimator anim,
             TeammateSlot slot,
+            AlertSeverity inFlightSeverity,
             int expectedSession,
             int expectedOp,
             UniTask.Awaiter awaiter)
         {
             slot.OutlineLoadInFlight = false;
+            slot.InFlightSeverity = AlertSeverity.None;
 
             try
             {
@@ -363,7 +393,8 @@ namespace DyingMessageMod
                 nativeMarked,
                 externalModalYield,
                 slot.ModOwnsOutline,
-                slot.DesiredRed,
+                slot.DesiredSeverity,
+                inFlightSeverity,
                 expectedOp,
                 slot.OutlineOpVersion);
 
@@ -373,7 +404,7 @@ namespace DyingMessageMod
                 {
                     case OutlineSyncAction.ReleaseOwnershipOnly:
                         slot.ModOwnsOutline = false;
-                        slot.RedApplied = false;
+                        slot.AppliedSeverity = AlertSeverity.None;
                         if (nativeMarked)
                         {
                             UniTask.Awaiter restore = StartSetOutlineSafe(ctrl, true, NativeMarkOrangeColor);
@@ -385,25 +416,27 @@ namespace DyingMessageMod
                         break;
 
                     case OutlineSyncAction.ClearOutline:
-                        if (!ReadOutlineActiveFlagSafe(ctrl) || IsCurrentOutlineModRedSafe(ctrl))
+                        if (!ReadOutlineActiveFlagSafe(ctrl) || IsCurrentOutlineModColorSafe(ctrl))
                         {
                             ForceClearOutlineSyncSafe(ctrl);
                         }
                         slot.ModOwnsOutline = false;
-                        slot.RedApplied = false;
+                        slot.AppliedSeverity = AlertSeverity.None;
                         break;
 
                     case OutlineSyncAction.ApplyRed:
-                        UniTask.Awaiter sync = StartSetOutlineSafe(ctrl, true, OutlineRedColor);
+                    case OutlineSyncAction.ApplyWarning:
+                        AlertSeverity retarget = action == OutlineSyncAction.ApplyRed ? AlertSeverity.Lethal : AlertSeverity.Warning;
+                        UniTask.Awaiter sync = StartSetOutlineSafe(ctrl, true, ResolveOutlineColor(retarget));
                         if (sync.IsCompleted)
                         {
                             CompleteAwaiterSafe(sync);
-                            slot.RedApplied = true;
+                            slot.AppliedSeverity = retarget;
                         }
                         break;
 
                     default:
-                        slot.RedApplied = true;
+                        slot.AppliedSeverity = inFlightSeverity;
                         break;
                 }
             }
@@ -420,7 +453,7 @@ namespace DyingMessageMod
 
             bool owned = slot.ModOwnsOutline;
             slot.ModOwnsOutline = false;
-            slot.RedApplied = false;
+            slot.AppliedSeverity = AlertSeverity.None;
             slot.OutlineOpVersion++;
 
             if (!owned || !IsUnityObjectAliveSafe(slot.OutlineController))
@@ -431,8 +464,8 @@ namespace DyingMessageMod
 
             try
             {
-                // 字段级所有权校验：若其他 Mod/系统已覆盖为非本 Mod 红色轮廓，绝不误清对方轮廓
-                if (ReadOutlineActiveFlagSafe(slot.OutlineController) && !IsCurrentOutlineModRedSafe(slot.OutlineController))
+                // 字段级所有权校验：若其他 Mod/系统已覆盖为非本 Mod 色值轮廓，绝不误清对方轮廓
+                if (ReadOutlineActiveFlagSafe(slot.OutlineController) && !IsCurrentOutlineModColorSafe(slot.OutlineController))
                     return;
 
                 if (AreOutlineMaterialsReadySafe(slot.OutlineController) || ReadOutlineActiveFlagSafe(slot.OutlineController))
@@ -442,7 +475,7 @@ namespace DyingMessageMod
             }
             catch (Exception ex)
             {
-                _log?.Warn("清除队友红色轮廓失败：" + ex.Message);
+                _log?.Warn("清除队友预警轮廓失败：" + ex.Message);
             }
         }
 
@@ -454,12 +487,13 @@ namespace DyingMessageMod
             slot.HasNativeOutline = false;
             slot.ModOwnsOutline = false;
             slot.OutlineLoadInFlight = false;
-            slot.RedApplied = false;
+            slot.InFlightSeverity = AlertSeverity.None;
+            slot.AppliedSeverity = AlertSeverity.None;
 
             if (!_fallbackLogged)
             {
                 _fallbackLogged = true;
-                _log?.Warn("队友原生轮廓描边不可用，已自动降级为纯红 2D 框：" + reason);
+                _log?.Warn("队友原生轮廓描边不可用，已自动降级为 2D 预警框：" + reason);
             }
         }
 
@@ -477,7 +511,7 @@ namespace DyingMessageMod
             slot.FallbackFrame = null;
         }
 
-        private bool UpdateFallbackFrame(TeammateSlot slot)
+        private bool UpdateFallbackFrame(TeammateSlot slot, AlertSeverity severity)
         {
             Camera cam = ResolveBattleCameraSafe();
             GRoot root = GRoot.inst;
@@ -506,20 +540,26 @@ namespace DyingMessageMod
                 g.touchable = false;
                 _fallbackLayer.AddChild(g);
                 slot.FallbackFrame = g;
+                slot.LastFallbackSeverity = AlertSeverity.None;
                 slot.LastFallbackW = -1f;
                 slot.LastFallbackH = -1f;
             }
 
             slot.FallbackFrame.SetXY(bx, by);
-            if (Math.Abs(bw - slot.LastFallbackW) > SizeEpsilon || Math.Abs(bh - slot.LastFallbackH) > SizeEpsilon)
+            if (slot.LastFallbackSeverity != severity ||
+                Math.Abs(bw - slot.LastFallbackW) > SizeEpsilon ||
+                Math.Abs(bh - slot.LastFallbackH) > SizeEpsilon)
             {
+                slot.LastFallbackSeverity = severity;
                 slot.LastFallbackW = bw;
                 slot.LastFallbackH = bh;
                 slot.FallbackFrame.SetSize(bw, bh);
+
+                bool isWarning = severity == AlertSeverity.Warning;
                 slot.FallbackFrame.shape.DrawRoundRect(
                     FallbackLineWidth,
-                    FallbackBorderColor,
-                    FallbackFillColor,
+                    isWarning ? FallbackWarningBorderColor : FallbackRedBorderColor,
+                    isWarning ? FallbackWarningFillColor : FallbackRedFillColor,
                     FallbackCornerRadius,
                     FallbackCornerRadius,
                     FallbackCornerRadius,
@@ -553,6 +593,18 @@ namespace DyingMessageMod
             {
                 slot.FallbackFrame.visible = false;
             }
+        }
+
+        private static Color ResolveOutlineColor(AlertSeverity severity)
+        {
+            return severity == AlertSeverity.Warning ? OutlineWarningColor : OutlineRedColor;
+        }
+
+        private static bool MatchesColor(Color a, Color b)
+        {
+            return Math.Abs(a.r - b.r) < 0.05f &&
+                   Math.Abs(a.g - b.g) < 0.05f &&
+                   Math.Abs(a.b - b.b) < 0.05f;
         }
 
         // =====================================================================
@@ -645,7 +697,7 @@ namespace DyingMessageMod
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
-        private static bool IsCurrentOutlineModRedSafe(CharacterOutlineController ctrl)
+        private static bool IsCurrentOutlineModColorSafe(CharacterOutlineController ctrl)
         {
             if (ctrl == null || FieldOutlineColor == null)
                 return true;
@@ -654,9 +706,7 @@ namespace DyingMessageMod
             if (!(raw is Color c))
                 return true;
 
-            return Math.Abs(c.r - OutlineRedColor.r) < 0.05f &&
-                   Math.Abs(c.g - OutlineRedColor.g) < 0.05f &&
-                   Math.Abs(c.b - OutlineRedColor.b) < 0.05f;
+            return MatchesColor(c, OutlineRedColor) || MatchesColor(c, OutlineWarningColor);
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]

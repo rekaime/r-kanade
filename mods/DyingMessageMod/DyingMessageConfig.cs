@@ -8,13 +8,12 @@ namespace DyingMessageMod
     internal sealed class DyingMessageConfig
     {
         public bool Enabled { get; private set; } = true;
-        public bool EnableCardRed { get; private set; } = true;
-        public bool EnableTeammateRed { get; private set; } = true;
-        public bool EnableSkillRed { get; private set; } = true;
-        public bool EnableTrapLandRed { get; private set; } = true;
-        public bool TeammateRedOnlyOnMyTurn { get; private set; } = true;
-        public bool TrapLandRedOnlyOnMyTurn { get; private set; } = true;
-        public bool HandCardOnlyWhenUsable { get; private set; } = true;
+        public bool EnableLethalAlert { get; private set; } = true;
+        public bool EnableDamageWarning { get; private set; } = true;
+        public bool EnableCardAlert { get; private set; } = true;
+        public bool EnableTeammateAlert { get; private set; } = true;
+        public bool EnableSkillAlert { get; private set; } = true;
+        public bool EnableTrapLandAlert { get; private set; } = true;
 
         [ModConfigDefaults]
         public static void PopulateDefaults(ModConfig config)
@@ -25,42 +24,37 @@ namespace DyingMessageMod
             config.SetDefault(
                 "enabled",
                 true,
-                ConfigDoc.Of("启用死亡讯息总开关（关闭后即时清除全部泛红并停用局内监测）"));
+                ConfigDoc.Of("这是一个总开关"));
 
             config.SetDefault(
-                "enableCardRed",
+                "enableLethalAlert",
                 true,
-                ConfigDoc.Of("致死手牌泛红：打出效果牌或自伤手牌将导致自身阵亡时，对应手牌泛红"));
+                ConfigDoc.Of("启用死亡讯息（致死的那种、红色的）"));
 
             config.SetDefault(
-                "enableTeammateRed",
+                "enableDamageWarning",
                 true,
-                ConfigDoc.Of("致死队友泛红：存在经过队友扣血等效果且经过队友将导致自身阵亡时，棋盘存活队友泛红"));
+                ConfigDoc.Of("启用扣血预警（不太致死的那种、橙色的）"));
 
             config.SetDefault(
-                "enableSkillRed",
+                "enableCardAlert",
                 true,
-                ConfigDoc.Of("致死主动技能泛红：释放自身主动技能将导致自身阵亡时，技能按钮泛红"));
+                ConfigDoc.Of("手牌"));
 
             config.SetDefault(
-                "enableTrapLandRed",
+                "enableTeammateAlert",
                 true,
-                ConfigDoc.Of("致死陷阱地块泛红：棋盘上存在谜之物体、爆破专家、雷云、毒雾、敌方影子等动态陷阱且停留将致死时，为对应地块包红圈与半透明红罩（不含天降横祸等原生地块）"));
+                ConfigDoc.Of("友伤"));
 
             config.SetDefault(
-                "teammateRedOnlyOnMyTurn",
+                "enableSkillAlert",
                 true,
-                ConfigDoc.Of("队友泛红仅在本机行动回合显示（关闭后只要本机存活且经过队友致死即持续泛红）"));
+                ConfigDoc.Of("主动技能"));
 
             config.SetDefault(
-                "trapLandRedOnlyOnMyTurn",
+                "enableTrapLandAlert",
                 true,
-                ConfigDoc.Of("陷阱地块泛红仅在本机行动回合显示（关闭后只要本机存活且停留该陷阱格致死即全对局持续高亮）"));
-
-            config.SetDefault(
-                "handCardOnlyWhenUsable",
-                true,
-                ConfigDoc.Of("手牌泛红仅在手牌当前可使用时显示（关闭后非出牌窗口也持续标红高危手牌）"));
+                ConfigDoc.Of("地块"));
         }
 
         public void LoadFrom(ModConfig config)
@@ -69,13 +63,12 @@ namespace DyingMessageMod
                 return;
 
             Enabled = config.GetBool("enabled", true);
-            EnableCardRed = config.GetBool("enableCardRed", true);
-            EnableTeammateRed = config.GetBool("enableTeammateRed", true);
-            EnableSkillRed = config.GetBool("enableSkillRed", true);
-            EnableTrapLandRed = config.GetBool("enableTrapLandRed", true);
-            TeammateRedOnlyOnMyTurn = config.GetBool("teammateRedOnlyOnMyTurn", true);
-            TrapLandRedOnlyOnMyTurn = config.GetBool("trapLandRedOnlyOnMyTurn", true);
-            HandCardOnlyWhenUsable = config.GetBool("handCardOnlyWhenUsable", true);
+            EnableLethalAlert = config.GetBool("enableLethalAlert", true);
+            EnableDamageWarning = config.GetBool("enableDamageWarning", true);
+            EnableCardAlert = config.GetBool("enableCardAlert", true);
+            EnableTeammateAlert = config.GetBool("enableTeammateAlert", true);
+            EnableSkillAlert = config.GetBool("enableSkillAlert", true);
+            EnableTrapLandAlert = config.GetBool("enableTrapLandAlert", true);
         }
     }
 }

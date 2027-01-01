@@ -13,11 +13,11 @@ using UnityBlendMode = UnityEngine.Rendering.BlendMode;
 namespace DyingMessageMod
 {
     /// <summary>
-    /// 棋盘动态陷阱地块纯泛红呈现器（不含地图原生 LandType 地块）：
-    /// - 对齐游戏原生地块 hover 表现（不含竖直光柱与粒子）：在致死动态陷阱所在的 UnitLand 上方微悬一层独立 3D 贴地 Quad，
-    ///   贴上程序化 128×128 圆形 SDF 贴图（外包高饱和荧光红圈 + 圆盘内部红色半透明罩），按 PlatformFrame.StampRenderer.bounds 自动对齐圆盘尺寸；
-    /// - 严格旁路零侵入：不修改原版 UnitLand / PlatformFrame / Summon 任何材质与子物体树，全部 Quad 归口于本模组独立根物体统一销毁；
-    /// - 若运行环境缺少可用透明 3D Shader，自动无缝降级为 2D FairyGUI 屏幕投影圆形红光环。
+    /// 棋盘动态陷阱地块双级光环呈现器（红色 Lethal 致死 / 橙色 Warning 扣血，不含地图原生 LandType 地块）：
+    /// - 对齐游戏原生地块 hover 表现（不含竖直光柱与粒子）：在命中预警的动态陷阱 UnitLand 上方微悬一层独立 3D 贴地 Quad，
+    ///   贴上程序化 128×128 圆形 SDF 贴图（外包荧光光环 + 圆盘内部半透明罩），按 PlatformFrame.StampRenderer.bounds 自动对齐圆盘尺寸；
+    /// - 严格旁路零侵入：不修改原版 UnitLand / PlatformFrame / Summon 任何材质与子物体树，红/橙切换原地替换共享材质；
+    /// - 若运行环境缺少可用透明 3D Shader，自动无缝降级为同色 2D FairyGUI 屏幕投影圆形光环。
     /// </summary>
     internal sealed class BoardTrapLandRedPresenter
     {
@@ -50,6 +50,7 @@ namespace DyingMessageMod
             public int LandId;
             public UnitLand Land;
             public GameObject QuadGo;
+            public AlertSeverity AppliedSeverity;
             public Vector3 LastWorldCenter;
             public float LastDiscRadius;
             public float LastQuadHalfWorld;
@@ -65,10 +66,13 @@ namespace DyingMessageMod
         private GameObject _rootGo;
         private GComponent _fallbackLayer;
 
-        private Texture2D _sharedRadialTexture;
+        private Texture2D _redRadialTexture;
+        private Texture2D _orangeRadialTexture;
         private Mesh _sharedQuadMesh;
-        private Material _shared3DMaterial;
-        private NTexture _sharedFallbackNTexture;
+        private Material _red3DMaterial;
+        private Material _orange3DMaterial;
+        private NTexture _redFallbackNTexture;
+        private NTexture _orangeFallbackNTexture;
         private bool _resourcesAttempted;
         private bool _use3DMode;
         private bool _fallbackLogged;
@@ -82,9 +86,9 @@ namespace DyingMessageMod
 
         public void Sync(
             Dictionary<int, UnitLand> trapLandUnits,
-            HashSet<int> lethalLandIds)
+            LethalEvaluationResult result)
         {
-            if (trapLandUnits == null || lethalLandIds == null || lethalLandIds.Count == 0)
+            if (trapLandUnits == null || result == null || !result.HasAnyLandAlerts)
             {
                 if (_slots.Count > 0)
                 {
@@ -94,7 +98,7 @@ namespace DyingMessageMod
             }
 
             EnsureSharedResources();
-            if (!_use3DMode && (_sharedFallbackNTexture == null || _sharedFallbackNTexture.disposed))
+            if (!_use3DMode && (_redFallbackNTexture == null || _redFallbackNTexture.disposed))
             {
                 if (_slots.Count > 0)
                 {
@@ -103,14 +107,14 @@ namespace DyingMessageMod
                 return;
             }
 
-            // 1) 移除不再致死、已销毁或引用已更换的地块光环
+            // 1) 移除不再告警、已销毁或引用已更换的地块光环
             if (_slots.Count > 0)
             {
                 _staleIdsScratch.Clear();
                 foreach (KeyValuePair<int, LandOverlaySlot> kv in _slots)
                 {
                     UnitLand curLand = null;
-                    bool keep = lethalLandIds.Contains(kv.Key) &&
+                    bool keep = result.GetLandSeverity(kv.Key) != AlertSeverity.None &&
                                 trapLandUnits.TryGetValue(kv.Key, out curLand) &&
                                 IsUnityObjectAliveSafe(curLand) &&
                                 !curLand.Disable &&
@@ -133,8 +137,25 @@ namespace DyingMessageMod
                 _staleIdsScratch.Clear();
             }
 
-            // 2) 为所有当前致死动态陷阱地块创建或同步贴地红圈 + 半透明红罩
-            foreach (int landId in lethalLandIds)
+            // 2) 为所有命中红（致死）或橙（扣血）的动态陷阱地块创建或同步光环
+            SyncSeverityLands(trapLandUnits, result.LethalLandIds, AlertSeverity.Lethal);
+            SyncSeverityLands(trapLandUnits, result.WarningLandIds, AlertSeverity.Warning);
+
+            if (_slots.Count == 0)
+            {
+                DestroyContainersOnly();
+            }
+        }
+
+        private void SyncSeverityLands(
+            Dictionary<int, UnitLand> trapLandUnits,
+            HashSet<int> landIds,
+            AlertSeverity severity)
+        {
+            if (landIds == null || landIds.Count == 0)
+                return;
+
+            foreach (int landId in landIds)
             {
                 if (!trapLandUnits.TryGetValue(landId, out UnitLand land) ||
                     !IsUnityObjectAliveSafe(land) ||
@@ -149,6 +170,7 @@ namespace DyingMessageMod
                     {
                         LandId = landId,
                         Land = land,
+                        AppliedSeverity = AlertSeverity.None,
                         LastLayer = -1,
                     };
                     _slots[landId] = slot;
@@ -156,17 +178,12 @@ namespace DyingMessageMod
 
                 if (_use3DMode)
                 {
-                    EnsureAndSync3DQuad(slot);
+                    EnsureAndSync3DQuad(slot, severity);
                 }
                 else
                 {
-                    EnsureAndSync2DFallback(slot);
+                    EnsureAndSync2DFallback(slot, severity);
                 }
-            }
-
-            if (_slots.Count == 0)
-            {
-                DestroyContainersOnly();
             }
         }
 
@@ -203,20 +220,27 @@ namespace DyingMessageMod
             _use3DMode = false;
         }
 
-        private void EnsureAndSync3DQuad(LandOverlaySlot slot)
+        private void EnsureAndSync3DQuad(LandOverlaySlot slot, AlertSeverity severity)
         {
             if (!TryMeasureLandDiscSafe(slot.Land, out Vector3 worldCenter, out float discRadius, out int renderLayer))
                 return;
 
             float quadHalfWorld = discRadius / RadialGlowTextureMath.DiscRadius;
+            Material mat = Resolve3DMaterial(severity);
 
             if (!IsUnityObjectAliveSafe(slot.QuadGo))
             {
                 EnsureRootObjectSafe();
-                slot.QuadGo = CreateQuadObjectSafe(slot.LandId, renderLayer);
+                slot.QuadGo = CreateQuadObjectSafe(slot.LandId, renderLayer, mat);
+                slot.AppliedSeverity = severity;
                 slot.LastWorldCenter = new Vector3(float.NaN, float.NaN, float.NaN);
                 slot.LastQuadHalfWorld = -1f;
                 slot.LastLayer = renderLayer;
+            }
+            else if (slot.AppliedSeverity != severity)
+            {
+                ApplyQuadMaterialSafe(slot.QuadGo, mat);
+                slot.AppliedSeverity = severity;
             }
 
             if (!IsUnityObjectAliveSafe(slot.QuadGo))
@@ -226,7 +250,7 @@ namespace DyingMessageMod
             UpdateQuadTransformSafe(slot, worldCenter, quadHalfWorld, renderLayer);
         }
 
-        private void EnsureAndSync2DFallback(LandOverlaySlot slot)
+        private void EnsureAndSync2DFallback(LandOverlaySlot slot, AlertSeverity severity)
         {
             if (!TryMeasureLandDiscSafe(slot.Land, out Vector3 worldCenter, out float discRadius, out _))
                 return;
@@ -236,6 +260,10 @@ namespace DyingMessageMod
 
             EnsureFallbackLayer();
             if (_fallbackLayer == null || _fallbackLayer.isDisposed)
+                return;
+
+            NTexture targetTex = ResolveFallbackTexture(severity);
+            if (targetTex == null || targetTex.disposed)
                 return;
 
             if (slot.FallbackImage == null || slot.FallbackImage.isDisposed || slot.FallbackImage.parent != _fallbackLayer)
@@ -249,14 +277,34 @@ namespace DyingMessageMod
                 GImage img = new GImage();
                 img.name = QuadPrefix + slot.LandId;
                 img.touchable = false;
-                img.texture = _sharedFallbackNTexture;
+                img.texture = targetTex;
                 img.visible = false;
                 _fallbackLayer.AddChild(img);
                 slot.FallbackImage = img;
+                slot.AppliedSeverity = severity;
                 slot.LastFallbackSize = -1f;
+            }
+            else if (slot.AppliedSeverity != severity)
+            {
+                slot.FallbackImage.texture = targetTex;
+                slot.AppliedSeverity = severity;
             }
 
             UpdateFallbackProjectionSafe(slot);
+        }
+
+        private Material Resolve3DMaterial(AlertSeverity severity)
+        {
+            return severity == AlertSeverity.Warning && _orange3DMaterial != null
+                ? _orange3DMaterial
+                : _red3DMaterial;
+        }
+
+        private NTexture ResolveFallbackTexture(AlertSeverity severity)
+        {
+            return severity == AlertSeverity.Warning && _orangeFallbackNTexture != null && !_orangeFallbackNTexture.disposed
+                ? _orangeFallbackNTexture
+                : _redFallbackNTexture;
         }
 
         private void EnsureFallbackLayer()
@@ -335,12 +383,13 @@ namespace DyingMessageMod
             _resourcesAttempted = true;
             try
             {
-                byte[] rgba = RadialGlowTextureMath.GenerateRgba32Bytes();
-                BuildSharedResourcesSafe(rgba);
+                byte[] redRgba = RadialGlowTextureMath.GenerateRgba32Bytes(AlertSeverity.Lethal);
+                byte[] orangeRgba = RadialGlowTextureMath.GenerateRgba32Bytes(AlertSeverity.Warning);
+                BuildSharedResourcesSafe(redRgba, orangeRgba);
                 if (!_use3DMode && !_fallbackLogged)
                 {
                     _fallbackLogged = true;
-                    _log?.Info("陷阱地块红圈未找到可用透明 3D Shader，已自动切换至 2D 屏幕投影红圈降级模式。");
+                    _log?.Info("陷阱地块光环未找到可用透明 3D Shader，已自动切换至 2D 屏幕投影降级模式。");
                 }
             }
             catch (Exception ex)
@@ -350,7 +399,7 @@ namespace DyingMessageMod
                 if (!_fallbackLogged)
                 {
                     _fallbackLogged = true;
-                    _log?.Warn("构建陷阱地块红圈资源失败：" + ex.Message);
+                    _log?.Warn("构建陷阱地块光环资源失败：" + ex.Message);
                 }
             }
         }
@@ -360,11 +409,48 @@ namespace DyingMessageMod
         // =====================================================================
 
         [MethodImpl(MethodImplOptions.NoInlining)]
-        private void BuildSharedResourcesSafe(byte[] rgba)
+        private void BuildSharedResourcesSafe(byte[] redRgba, byte[] orangeRgba)
+        {
+            // 逐项创建后即刻落字段，确保任意一步抛异常时外层 ReleaseSharedResourcesSafe 可完整回收已分配原生资源
+            _redRadialTexture = CreateRadialTextureSafe(redRgba, "__DyingMessage_TrapRadialGlow_Red");
+            _orangeRadialTexture = CreateRadialTextureSafe(orangeRgba, "__DyingMessage_TrapRadialGlow_Orange");
+
+            _red3DMaterial = TryCreateTransparent3DMaterialSafe(_redRadialTexture, "Red");
+            _orange3DMaterial = _red3DMaterial != null
+                ? TryCreateTransparent3DMaterialSafe(_orangeRadialTexture, "Orange")
+                : null;
+            if (_red3DMaterial != null && _orange3DMaterial != null)
+            {
+                _sharedQuadMesh = CreateUnitXZQuadMeshSafe();
+                _use3DMode = true;
+                return;
+            }
+
+            if (_red3DMaterial != null)
+            {
+                UnityEngine.Object.Destroy(_red3DMaterial);
+                _red3DMaterial = null;
+            }
+            if (_orange3DMaterial != null)
+            {
+                UnityEngine.Object.Destroy(_orange3DMaterial);
+                _orange3DMaterial = null;
+            }
+
+            // 降级为 FairyGUI 2D 屏幕投影圆形光环
+            _redFallbackNTexture = new NTexture(_redRadialTexture);
+            _redFallbackNTexture.destroyMethod = DestroyMethod.None;
+            _orangeFallbackNTexture = new NTexture(_orangeRadialTexture);
+            _orangeFallbackNTexture.destroyMethod = DestroyMethod.None;
+            _use3DMode = false;
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static Texture2D CreateRadialTextureSafe(byte[] rgba, string name)
         {
             int size = RadialGlowTextureMath.TextureSize;
             Texture2D tex = new Texture2D(size, size, TextureFormat.RGBA32, mipChain: false);
-            tex.name = "__DyingMessage_TrapRadialGlow";
+            tex.name = name;
             tex.wrapMode = TextureWrapMode.Clamp;
             tex.filterMode = FilterMode.Bilinear;
 
@@ -378,37 +464,17 @@ namespace DyingMessageMod
 
             tex.SetPixels32(colors);
             tex.Apply(updateMipmaps: false, makeNoLongerReadable: true);
-            _sharedRadialTexture = tex;
-
-            Material mat = TryCreateTransparent3DMaterialSafe(tex);
-            if (mat != null)
-            {
-                Mesh mesh = CreateUnitXZQuadMeshSafe();
-                _shared3DMaterial = mat;
-                _sharedQuadMesh = mesh;
-                _use3DMode = true;
-                return;
-            }
-
-            // 降级为 FairyGUI 2D 屏幕投影红圈
-            NTexture ntex = new NTexture(tex);
-            ntex.destroyMethod = DestroyMethod.None;
-            _sharedFallbackNTexture = ntex;
-            _use3DMode = false;
+            return tex;
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
-        private static Material TryCreateTransparent3DMaterialSafe(Texture2D tex)
+        private static Material TryCreateTransparent3DMaterialSafe(Texture2D tex, string suffix)
         {
-            // 优先顺序：
-            // 1) Sprites/Default：URP/Built-in 通用透明混合，ZWrite Off / ZTest LEqual / Cull Off，无变体裁剪风险；
-            // 2) Universal Render Pipeline/Particles/Unlit：URP 原生透明粒子无光着色器；
-            // 3) FairyGUI/Image（通过 ShaderConfig.GetShader）：本游戏必存在，显式设置 Alpha 混合参数与 Stencil。
             Shader shader = Shader.Find("Sprites/Default");
             if (shader != null)
             {
                 Material mat = new Material(shader);
-                mat.name = "__DyingMessage_TrapLandMat_Sprites";
+                mat.name = "__DyingMessage_TrapLandMat_Sprites_" + suffix;
                 mat.mainTexture = tex;
                 mat.color = Color.white;
                 mat.renderQueue = 3000;
@@ -419,7 +485,7 @@ namespace DyingMessageMod
             if (shader != null)
             {
                 Material mat = new Material(shader);
-                mat.name = "__DyingMessage_TrapLandMat_URPParticles";
+                mat.name = "__DyingMessage_TrapLandMat_URPParticles_" + suffix;
                 mat.SetFloat("_Surface", 1f);
                 mat.SetFloat("_Blend", 0f);
                 mat.SetInt("_SrcBlend", (int)UnityBlendMode.SrcAlpha);
@@ -439,7 +505,7 @@ namespace DyingMessageMod
             if (shader != null)
             {
                 Material mat = new Material(shader);
-                mat.name = "__DyingMessage_TrapLandMat_FGUI";
+                mat.name = "__DyingMessage_TrapLandMat_FGUI_" + suffix;
                 mat.mainTexture = tex;
                 mat.SetInt(ShaderConfig.ID_BlendSrcFactor, (int)UnityBlendMode.SrcAlpha);
                 mat.SetInt(ShaderConfig.ID_BlendDstFactor, (int)UnityBlendMode.OneMinusSrcAlpha);
@@ -499,7 +565,7 @@ namespace DyingMessageMod
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
-        private GameObject CreateQuadObjectSafe(int landId, int layer)
+        private GameObject CreateQuadObjectSafe(int landId, int layer, Material material)
         {
             GameObject go = new GameObject(QuadPrefix + landId);
             if (_rootGo != null)
@@ -512,13 +578,26 @@ namespace DyingMessageMod
             mf.sharedMesh = _sharedQuadMesh;
 
             MeshRenderer mr = go.AddComponent<MeshRenderer>();
-            mr.sharedMaterial = _shared3DMaterial;
+            mr.sharedMaterial = material;
             mr.shadowCastingMode = ShadowCastingMode.Off;
             mr.receiveShadows = false;
             mr.lightProbeUsage = LightProbeUsage.Off;
             mr.reflectionProbeUsage = ReflectionProbeUsage.Off;
 
             return go;
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void ApplyQuadMaterialSafe(GameObject quadGo, Material material)
+        {
+            if (quadGo == null || material == null)
+                return;
+
+            MeshRenderer mr = quadGo.GetComponent<MeshRenderer>();
+            if (mr != null && !ReferenceEquals(mr.sharedMaterial, material))
+            {
+                mr.sharedMaterial = material;
+            }
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
@@ -700,19 +779,30 @@ namespace DyingMessageMod
         [MethodImpl(MethodImplOptions.NoInlining)]
         private void ReleaseSharedResourcesSafe()
         {
-            if (_sharedFallbackNTexture != null)
+            if (_redFallbackNTexture != null)
             {
-                if (!_sharedFallbackNTexture.disposed)
-                {
-                    _sharedFallbackNTexture.Dispose();
-                }
-                _sharedFallbackNTexture = null;
+                if (!_redFallbackNTexture.disposed)
+                    _redFallbackNTexture.Dispose();
+                _redFallbackNTexture = null;
             }
 
-            if (_shared3DMaterial != null)
+            if (_orangeFallbackNTexture != null)
             {
-                UnityEngine.Object.Destroy(_shared3DMaterial);
-                _shared3DMaterial = null;
+                if (!_orangeFallbackNTexture.disposed)
+                    _orangeFallbackNTexture.Dispose();
+                _orangeFallbackNTexture = null;
+            }
+
+            if (_red3DMaterial != null)
+            {
+                UnityEngine.Object.Destroy(_red3DMaterial);
+                _red3DMaterial = null;
+            }
+
+            if (_orange3DMaterial != null)
+            {
+                UnityEngine.Object.Destroy(_orange3DMaterial);
+                _orange3DMaterial = null;
             }
 
             if (_sharedQuadMesh != null)
@@ -721,10 +811,16 @@ namespace DyingMessageMod
                 _sharedQuadMesh = null;
             }
 
-            if (_sharedRadialTexture != null)
+            if (_redRadialTexture != null)
             {
-                UnityEngine.Object.Destroy(_sharedRadialTexture);
-                _sharedRadialTexture = null;
+                UnityEngine.Object.Destroy(_redRadialTexture);
+                _redRadialTexture = null;
+            }
+
+            if (_orangeRadialTexture != null)
+            {
+                UnityEngine.Object.Destroy(_orangeRadialTexture);
+                _orangeRadialTexture = null;
             }
         }
 

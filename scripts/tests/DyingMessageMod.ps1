@@ -8,11 +8,14 @@ $cardType = $asm.GetType("DyingMessageMod.HandCardSnapshot")
 $mateType = $asm.GetType("DyingMessageMod.TeammateUnitSnapshot")
 $policyType = $asm.GetType("DyingMessageMod.TeammateOutlinePolicy")
 $actionEnum = $asm.GetType("DyingMessageMod.OutlineSyncAction")
+$severityEnum = $asm.GetType("DyingMessageMod.AlertSeverity")
 
 $evalMethod = $engineType.GetMethod("Evaluate", [Type[]]@($snapshotType, $optionsType))
 
 function New-EvalOptions {
     param(
+        [bool]$LethalRed = $true,
+        [bool]$DamageWarning = $true,
         [bool]$Card = $true,
         [bool]$Mate = $true,
         [bool]$Skill = $true,
@@ -22,6 +25,8 @@ function New-EvalOptions {
         [bool]$CardUsable = $true
     )
     $opt = [Activator]::CreateInstance($optionsType)
+    $opt.EnableLethalRed = $LethalRed
+    $opt.EnableDamageWarning = $DamageWarning
     $opt.EnableCardRed = $Card
     $opt.EnableTeammateRed = $Mate
     $opt.EnableSkillRed = $Skill
@@ -235,8 +240,8 @@ Assert-True ($r9SkillDead.IsActiveSkillLethal -and (-not $r9SkillHalf.IsActiveSk
 # =====================================================================
 # 进阶边界 10：TeammateOutlinePolicy 3D 轮廓所有权仲裁与异步竞态收敛（区分 Mark 让权 vs 外部弹窗先清后让）
 # =====================================================================
-$decideSync = $policyType.GetMethod("DecideSyncAction")
-$decideAsync = $policyType.GetMethod("DecideAsyncCompletionAction")
+$decideSync = $policyType.GetMethod("DecideSyncAction", [Type[]]@([bool], [bool], [bool], [bool], [bool], [bool]))
+$decideAsync = $policyType.GetMethod("DecideAsyncCompletionAction", [Type[]]@([int], [int], [bool], [bool], [bool], [bool], [bool], [int], [int]))
 
 $aNone = [Enum]::Parse($actionEnum, "None")
 $aApply = [Enum]::Parse($actionEnum, "ApplyRed")
@@ -293,7 +298,7 @@ Assert-True ((-not $r12AirbagGain.LethalCardGuids.Contains(70)) -and (-not $r12W
 # 进阶边界 13：RedGlowTextureMath SDF 三层叠影红框纹理（外沿归零 / 暗淡远晕 / 深色近影 / ~0.82 明确边界 outline / 克制内罩）
 # =====================================================================
 $glowMathType = $asm.GetType("DyingMessageMod.RedGlowTextureMath")
-$genRgba = $glowMathType.GetMethod("GenerateRgba32Bytes")
+$genRgba = $glowMathType.GetMethod("GenerateRgba32Bytes", [Type[]]@([single], [single], [single]))
 $defStroke = [single]$glowMathType.GetField("DefaultStrokeHalfWidth").GetValue($null)
 $defFill   = [single]$glowMathType.GetField("DefaultInnerFillAlpha").GetValue($null)
 $defGlow   = [single]$glowMathType.GetField("DefaultOuterGlowStrength").GetValue($null)
@@ -421,7 +426,7 @@ Assert-True ($r17Stack.LethalLandIds.Contains(51) -and ($r17NoTraps.LethalLandId
 
 # 边界 18：RadialGlowTextureMath 圆形 SDF 地格红圈 + 红色半透明罩纹理边界
 $radialType = $asm.GetType("DyingMessageMod.RadialGlowTextureMath")
-$genRadial = $radialType.GetMethod("GenerateRgba32Bytes")
+$genRadial = $radialType.GetMethod("GenerateRgba32Bytes", [Type[]]@([single], [single]))
 $rFill = [single]$radialType.GetField("DefaultInnerFillAlpha").GetValue($null)
 $rGlow = [single]$radialType.GetField("DefaultOuterGlowStrength").GetValue($null)
 $radBuf = $genRadial.Invoke($null, @($rFill, $rGlow))
@@ -440,3 +445,129 @@ $radialOk = ($radBuf.Length -eq ($sz * $sz * 4)) `
     -and ($raRing -ge 225) -and ($rrRing -ge 245) `
     -and ($raCenter -ge 64) -and ($raCenter -le 92)
 Assert-True $radialOk "进阶18：RadialGlowTextureMath 圆形 SDF 红圈外沿归0、外晕渐隐、红圈高亮、圆盘半透红罩通透"
+
+# =====================================================================
+# v1.2 Warning / Error 双级预警关键边界 19~23
+# =====================================================================
+
+# 边界 19：双开时红（致死）与橙（扣血）互斥且红严格优先（覆盖手牌、主动技、队友、动态陷阱格）
+$s19 = New-Snapshot -Hp 3 -MaxHp 4 -ActiveSkillId 10601 -ActiveSkillUsable $true -IsMyTurn $true
+[void]$s19.ActiveMutatorIds.Add(60007)           # 暴雨：效果牌 -1 伤
+[void]$s19.ActiveMutatorIds.Add(60158)           # 抢断：过队友 -1 伤
+Add-Card $s19 801 20002 $true  $true             # 普通效果牌：暴雨 1 伤 < 3血 -> 橙
+Add-Card $s19 802 21004 $true  $true             # 王之力：暴雨1 + 王之力4 = 5伤 >= 3血 -> 红（且不得进入 Warning）
+Add-Card $s19 803 10001 $false $true             # 普通攻击牌：0 伤 -> 无
+Add-Mate $s19 3001 102 $true                     # 存活队友：抢断 1 伤 < 3血 -> 橙
+Add-LandTrap $s19 5001 61 2401 240101 0 $false   # 雷云 2 伤 < 3血 -> 橙
+Add-LandTrap $s19 5002 62 2005 200501 0 $false   # 谜之物体 3 伤 >= 3血 -> 红（且不得进入 Warning）
+$r19 = $evalMethod.Invoke($null, @($s19, $defaultOpt))
+
+$s19FullSkill = New-Snapshot -Hp 8 -MaxHp 10 -ActiveSkillId 10601 -ActiveSkillUsable $true -IsMyTurn $true
+$r19FullSkill = $evalMethod.Invoke($null, @($s19FullSkill, $defaultOpt)) # 满血嘬你一口 3 伤 < 8 -> 橙
+
+Assert-True ($r19.WarningCardGuids.Contains(801) -and (-not $r19.LethalCardGuids.Contains(801)) `
+    -and $r19.LethalCardGuids.Contains(802) -and (-not $r19.WarningCardGuids.Contains(802)) `
+    -and (-not $r19.LethalCardGuids.Contains(803)) -and (-not $r19.WarningCardGuids.Contains(803)) `
+    -and $r19.IsActiveSkillLethal -and (-not $r19.IsActiveSkillWarning) `
+    -and $r19FullSkill.IsActiveSkillWarning -and (-not $r19FullSkill.IsActiveSkillLethal) `
+    -and $r19.WarningTeammateIds.Contains([long]3001) -and (-not $r19.LethalTeammateIds.Contains([long]3001)) `
+    -and $r19.WarningLandIds.Contains(61) -and (-not $r19.LethalLandIds.Contains(61)) `
+    -and $r19.LethalLandIds.Contains(62) -and (-not $r19.WarningLandIds.Contains(62))) "进阶19：双开时致死红与扣血橙严格互斥、红优先覆盖手牌/主动技/队友/陷阱格"
+
+# 边界 20：两类总开关独立切换（仅开警告 / 仅开致死 / 双关）
+$optWarnOnly   = New-EvalOptions -LethalRed $false -DamageWarning $true
+$optLethalOnly = New-EvalOptions -LethalRed $true  -DamageWarning $false
+$optBothOff    = New-EvalOptions -LethalRed $false -DamageWarning $false
+
+$r20WarnOnly   = $evalMethod.Invoke($null, @($s19, $optWarnOnly))
+$r20LethalOnly = $evalMethod.Invoke($null, @($s19, $optLethalOnly))
+$r20BothOff    = $evalMethod.Invoke($null, @($s19, $optBothOff))
+
+Assert-True (($r20WarnOnly.LethalCardGuids.Count -eq 0) -and $r20WarnOnly.WarningCardGuids.Contains(801) -and $r20WarnOnly.WarningCardGuids.Contains(802) `
+    -and ($r20WarnOnly.LethalLandIds.Count -eq 0) -and $r20WarnOnly.WarningLandIds.Contains(61) -and $r20WarnOnly.WarningLandIds.Contains(62) `
+    -and $r20WarnOnly.IsActiveSkillWarning -and (-not $r20WarnOnly.IsActiveSkillLethal) `
+    -and $r20LethalOnly.LethalCardGuids.Contains(802) -and ($r20LethalOnly.WarningCardGuids.Count -eq 0) -and ($r20LethalOnly.WarningLandIds.Count -eq 0) `
+    -and ($r20BothOff.LethalCardGuids.Count -eq 0) -and ($r20BothOff.WarningCardGuids.Count -eq 0) -and ($r20BothOff.WarningTeammateIds.Count -eq 0) -and ($r20BothOff.WarningLandIds.Count -eq 0)) "进阶20：enableLethalRed 与 enableDamageWarning 独立开关组合行为准确"
+
+# 边界 21：实际净扣血边界（减伤归0/免疫/安全气囊归0/1血锁血不掉血均不报橙；5血锁血掉到1血报橙不报红；首段破盾次段掉血报橙）
+$s21Zero = New-Snapshot -Hp 5 -MaxHp 10 -Energy 6 -IsMyTurn $true
+[void]$s21Zero.ActiveMutatorIds.Add(60007)       # 暴雨 1 伤
+Add-Buff $s21Zero 5008202 1 0                    # 磨刀石 -1 伤 -> 暴雨归 0
+Add-Buff $s21Zero 1030101 1 0                    # 铁壁陷阱免疫 -> 谜之物体归 0
+Add-Card $s21Zero 901 20002 $true $true          # 普通效果牌 0 伤 -> 不亮
+Add-LandTrap $s21Zero 6001 71 2005 200501 0 $false
+$r21Zero = $evalMethod.Invoke($null, @($s21Zero, $defaultOpt))
+
+$s21AirbagZero = New-Snapshot -Hp 3 -MaxHp 10 -Energy 6
+[void]$s21AirbagZero.SelfRelicIds.Add(50086)     # 安全气囊：王之力 4 > 3 且充能 6 -> 归 0 不掉血
+Add-Card $s21AirbagZero 902 21004 $true $true
+$r21AirbagZero = $evalMethod.Invoke($null, @($s21AirbagZero, $defaultOpt))
+
+$s21Lock5 = New-Snapshot -Hp 5 -MaxHp 10 -LockHp $true
+Add-Card $s21Lock5 903 21004 $true $true         # 5 血锁血打王之力 -> 5->1 实际掉 4 血且不死 -> 橙
+$r21Lock5 = $evalMethod.Invoke($null, @($s21Lock5, $defaultOpt))
+
+$s21Lock1 = New-Snapshot -Hp 1 -MaxHp 10 -LockHp $true
+Add-Card $s21Lock1 904 21004 $true $true         # 1 血锁血打王之力 -> 1->1 实际掉 0 血 -> 不亮
+$r21Lock1 = $evalMethod.Invoke($null, @($s21Lock1, $defaultOpt))
+
+$s21BreakShield = New-Snapshot -Hp 5 -MaxHp 10
+[void]$s21BreakShield.ActiveMutatorIds.Add(60007)
+Add-Buff $s21BreakShield 1071102 1 0             # 一次性鼠鼠护盾 -3：暴雨破盾，王之力 4 伤掉 5->1 -> 橙
+Add-Card $s21BreakShield 905 21004 $true $true
+Add-Card $s21BreakShield 906 20002 $true $true   # 普通效果牌被鼠鼠护盾完全挡下 -> 不亮
+$r21BreakShield = $evalMethod.Invoke($null, @($s21BreakShield, $defaultOpt))
+
+Assert-True ((-not $r21Zero.WarningCardGuids.Contains(901)) -and (-not $r21Zero.WarningLandIds.Contains(71)) `
+    -and (-not $r21AirbagZero.WarningCardGuids.Contains(902)) -and (-not $r21AirbagZero.LethalCardGuids.Contains(902)) `
+    -and $r21Lock5.WarningCardGuids.Contains(903) -and (-not $r21Lock5.LethalCardGuids.Contains(903)) `
+    -and (-not $r21Lock1.WarningCardGuids.Contains(904)) -and (-not $r21Lock1.LethalCardGuids.Contains(904)) `
+    -and $r21BreakShield.WarningCardGuids.Contains(905) -and (-not $r21BreakShield.LethalCardGuids.Contains(905)) `
+    -and (-not $r21BreakShield.WarningCardGuids.Contains(906))) "进阶21：减伤/免疫/安全气囊归0与1血锁血不误报橙，5血锁血掉血与多段破盾掉血准确亮橙"
+
+# 边界 22：TeammateOutlinePolicy 三态（None / Warning / Lethal）切换与异步色值纠偏
+$sevNone = [Enum]::Parse($severityEnum, "None")
+$sevWarn = [Enum]::Parse($severityEnum, "Warning")
+$sevLeth = [Enum]::Parse($severityEnum, "Lethal")
+$aApplyWarn = [Enum]::Parse($actionEnum, "ApplyWarning")
+
+$decideSyncSev  = $policyType.GetMethod("DecideSyncAction", [Type[]]@($severityEnum, [bool], [bool], [bool], [bool], $severityEnum))
+$decideAsyncSev = $policyType.GetMethod("DecideAsyncCompletionAction", [Type[]]@([int], [int], [bool], [bool], [bool], [bool], $severityEnum, $severityEnum, [int], [int]))
+
+$t1 = $decideSyncSev.Invoke($null, @($sevWarn, $false, $false, $false, $false, $sevNone)) -eq $aApplyWarn  # 无 -> 橙
+$t2 = $decideSyncSev.Invoke($null, @($sevWarn, $false, $false, $true,  $false, $sevWarn)) -eq $aNone       # 橙 -> 橙 稳态不重发
+$t3 = $decideSyncSev.Invoke($null, @($sevLeth, $false, $false, $true,  $false, $sevWarn)) -eq $aApply      # 橙 -> 红 升级换色
+$t4 = $decideSyncSev.Invoke($null, @($sevWarn, $false, $false, $true,  $false, $sevLeth)) -eq $aApplyWarn  # 红 -> 橙 降级换色
+$t5 = $decideSyncSev.Invoke($null, @($sevWarn, $true,  $false, $true,  $false, $sevWarn)) -eq $aRelease    # 原生 Mark 悬停只让权不误关
+$t6 = $decideAsyncSev.Invoke($null, @([int]1, [int]1, $true, $false, $false, $true, $sevLeth, $sevWarn, [int]1, [int]1)) -eq $aApply     # 异步加载橙落地时已升致死 -> 补刷红
+$t7 = $decideAsyncSev.Invoke($null, @([int]1, [int]1, $true, $false, $false, $true, $sevWarn, $sevWarn, [int]1, [int]1)) -eq $aNone      # 异步加载橙落地与目标一致 -> 保持
+
+Assert-True ($t1 -and $t2 -and $t3 -and $t4 -and $t5 -and $t6 -and $t7) "进阶22：TeammateOutlinePolicy 三态橙↔红切换、Mark 让权及在途异步色值纠偏准确"
+
+# 边界 23：橙色 Warning SDF 纹理（手牌三层叠影橙框 + 地格圆形橙环）
+$genRgbaSev   = $glowMathType.GetMethod("GenerateRgba32Bytes", [Type[]]@($severityEnum, [single], [single], [single]))
+$genRadialSev = $radialType.GetMethod("GenerateRgba32Bytes", [Type[]]@($severityEnum, [single], [single]))
+
+$warnCardBuf = $genRgbaSev.Invoke($null, @($sevWarn, $defStroke, [single]-1.0, $defGlow))
+$wcOuter = Get-Alpha $warnCardBuf 64 0
+$wcFarA  = Get-Alpha $warnCardBuf 64 ($pad - 10)
+$wcNearA = Get-Alpha $warnCardBuf 64 ($pad - 2)
+$wcRimA  = Get-Alpha $warnCardBuf 64 $pad
+$wcRimR  = Get-Red   $warnCardBuf 64 $pad
+$wcRimG  = Get-Green $warnCardBuf 64 $pad
+$wcInA   = Get-Alpha $warnCardBuf 64 64
+
+$warnRadBuf = $genRadialSev.Invoke($null, @($sevWarn, [single]-1.0, [single]-1.0))
+$wrOuter = Get-Alpha $warnRadBuf 64 0
+$wrRingA = Get-Alpha $warnRadBuf 64 20
+$wrRingR = Get-Red   $warnRadBuf 64 20
+$wrRingG = Get-Green $warnRadBuf 64 20
+$wrInA   = Get-Alpha $warnRadBuf 64 64
+
+$warnTexOk = ($wcOuter -eq 0) -and ($wcFarA -ge 10) -and ($wcFarA -le 50) `
+    -and ($wcNearA -gt $wcFarA) -and ($wcNearA -lt $wcRimA) `
+    -and ($wcRimA -ge 195) -and ($wcRimA -le 230) -and ($wcRimR -ge 245) -and ($wcRimG -ge 135) -and ($wcRimG -le 185) `
+    -and ($wcInA -ge 35) -and ($wcInA -le 55) `
+    -and ($wrOuter -eq 0) -and ($wrRingA -ge 210) -and ($wrRingR -ge 245) -and ($wrRingG -ge 145) -and ($wrRingG -le 205) `
+    -and ($wrInA -ge 50) -and ($wrInA -le 76)
+Assert-True $warnTexOk "进阶23：橙色 Warning 三层叠影手牌框与地格圆形橙环 SDF 色值与外沿归零边界正确"
