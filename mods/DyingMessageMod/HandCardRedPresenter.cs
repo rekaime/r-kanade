@@ -10,7 +10,7 @@ namespace DyingMessageMod
 {
     /// <summary>
     /// 手牌与主动技能纯泛红呈现器：
-    /// - 程序化生成 128×128 SDF 九宫格柔光纹理（约 2.7px 高饱和绯红细主边 + 向外厚实柔光 shadow + Linear 补偿内红罩），
+    /// - 程序化生成 128×128 SDF 九宫格三层叠影纹理（~0.82 透明度锐利细 outline + 紧贴外侧深绯红近影 + 仅向外扩散暗酒红远晕 + 克制内红罩），
     ///   通过 FairyGUI GImage + scale9Grid 旁路挂在 com_Card / btn_Skill 上，不篡改原版贴图/字体/点击监听；
     /// - 致死手牌按实例所有权临时隐藏原版青白可出牌边框（effectOutline / effectOutline_Suggest_Bottom），
     ///   以赤红荧光替代青白边避免被洗白；在不再致死、归还对象池、关开关或卸载时精确还原；
@@ -37,8 +37,8 @@ namespace DyingMessageMod
             typeof(UIHandCard_Button_Card).GetField("_isSuggest", PrivateInstance);
 
         // 兜底 GGraph 细边配色（仅当程序化纹理不可用时启用）
-        private static readonly Color FallbackBorderColor = new Color(1.00f, 0.22f, 0.18f, 0.98f);
-        private static readonly Color FallbackFillColor = new Color(0.92f, 0.04f, 0.07f, 0.29f);
+        private static readonly Color FallbackBorderColor = new Color(1.00f, 0.25f, 0.23f, 0.82f);
+        private static readonly Color FallbackFillColor = new Color(0.86f, 0.04f, 0.08f, 0.22f);
 
         private sealed class OverlayEntry
         {

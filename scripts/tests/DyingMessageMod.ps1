@@ -290,7 +290,7 @@ $r12WhetstoneDerive = $evalMethod.Invoke($null, @($s12WhetstoneDerive, $defaultO
 Assert-True ((-not $r12AirbagGain.LethalCardGuids.Contains(70)) -and (-not $r12WhetstoneDerive.LethalCardGuids.Contains(71))) "进阶12：多段伤害首段非致命伤正确派生安全气囊 +1 充能与磨刀石半血减伤，避免误报红"
 
 # =====================================================================
-# 进阶边界 13：RedGlowTextureMath SDF 九宫格荧光红框纹理（外沿归零无硬切边 / 高饱和细荧光主边 / Linear 补偿内红罩）
+# 进阶边界 13：RedGlowTextureMath SDF 三层叠影红框纹理（外沿归零 / 暗淡远晕 / 深色近影 / ~0.82 明确边界 outline / 克制内罩）
 # =====================================================================
 $glowMathType = $asm.GetType("DyingMessageMod.RedGlowTextureMath")
 $genRgba = $glowMathType.GetMethod("GenerateRgba32Bytes")
@@ -313,19 +313,23 @@ function Get-Green($buf, [int]$x, [int]$y) {
 
 $aCornerOuter = Get-Alpha $rgba 0 0                 # 纹理最外角必须归 0，避免硬切方框
 $aOuterEdge   = Get-Alpha $rgba 64 0                # 纹理最外边中点必须归 0
-$aMidHalo     = Get-Alpha $rgba 64 ($pad - 8)       # 卡面外 8px 处应有厚实柔和外发光漫射
-$aRimBorder   = Get-Alpha $rgba 64 $pad             # 卡面边缘 d≈0 处应为高饱和细荧光主边
-$aInnerCenter = Get-Alpha $rgba 64 64               # 卡面正中应为 Linear 补偿后的通透红罩 (~0.29 * 255 ≈ 74)
+$aFarShadow   = Get-Alpha $rgba 64 ($pad - 10)      # 第3层：卡面外 10px 处为暗淡克制的外扩散 shadow
+$rFarShadow   = Get-Red   $rgba 64 ($pad - 10)
+$aNearShadow  = Get-Alpha $rgba 64 ($pad - 2)       # 第2层：紧贴外侧 2px 处为深色紧实 shadow
+$rNearShadow  = Get-Red   $rgba 64 ($pad - 2)
+$aRimBorder   = Get-Alpha $rgba 64 $pad             # 第1层：卡面边界 d≈0 处为 ~0.82 透明度明确 outline
 $rRimBorder   = Get-Red   $rgba 64 $pad
 $gRimBorder   = Get-Green $rgba 64 $pad
+$aInnerCenter = Get-Alpha $rgba 64 64               # 内层：卡面正中克制红色半透明罩 (~0.22 * 255 ≈ 56)
 
 $glowOk = ($rgba.Length -eq ($sz * $sz * 4)) `
     -and ($aCornerOuter -eq 0) `
     -and ($aOuterEdge -eq 0) `
-    -and ($aMidHalo -gt 60) -and ($aMidHalo -lt $aRimBorder) `
-    -and ($aRimBorder -ge 235) -and ($rRimBorder -ge 245) -and ($gRimBorder -le 75) `
-    -and ($aInnerCenter -ge 62) -and ($aInnerCenter -le 88)
-Assert-True $glowOk "进阶13：RedGlowTextureMath SDF 九宫格纹理外沿归0、外晕厚实渐隐、高饱和细红边、内罩通透"
+    -and ($aFarShadow -ge 15) -and ($aFarShadow -le 55) -and ($rFarShadow -lt $rNearShadow) `
+    -and ($aNearShadow -gt $aFarShadow) -and ($aNearShadow -lt $aRimBorder) -and ($rNearShadow -lt $rRimBorder) `
+    -and ($aRimBorder -ge 200) -and ($aRimBorder -le 235) -and ($rRimBorder -ge 245) -and ($gRimBorder -le 80) `
+    -and ($aInnerCenter -ge 45) -and ($aInnerCenter -le 68)
+Assert-True $glowOk "进阶13：RedGlowTextureMath 三层叠影纹理外沿归0、远暗近深不光污染、~0.82 明确边界 outline、内罩克制"
 
 # =====================================================================
 # v1.1 P0 关键边界 14~18：动态地格陷阱（排除原生地块）+ 阵营/免疫/多段 + 圆形 SDF 红圈纹理
