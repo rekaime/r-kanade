@@ -1,7 +1,7 @@
 {
   "id": "DyingMessageMod",
   "name": "死亡讯息",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "author": "rekaime",
   "description": "隔壁家哥哥一滴血的时候吃汉堡，触发了畸变组件的效果牌扣血倒下了，你可千万别学他。",
   "permissions": 129,

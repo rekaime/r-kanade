@@ -74,6 +74,7 @@ namespace DyingMessageMod
         private NTexture _redFallbackNTexture;
         private NTexture _orangeFallbackNTexture;
         private bool _resourcesAttempted;
+        private bool _resourcesReady;
         private bool _use3DMode;
         private bool _fallbackLogged;
 
@@ -98,7 +99,7 @@ namespace DyingMessageMod
             }
 
             EnsureSharedResources();
-            if (!_use3DMode && (_redFallbackNTexture == null || _redFallbackNTexture.disposed))
+            if (!_resourcesReady)
             {
                 if (_slots.Count > 0)
                 {
@@ -216,6 +217,7 @@ namespace DyingMessageMod
         {
             ClearAll();
             ReleaseSharedResourcesSafe();
+            _resourcesReady = false;
             _resourcesAttempted = false;
             _use3DMode = false;
         }
@@ -309,29 +311,34 @@ namespace DyingMessageMod
 
         private void EnsureFallbackLayer()
         {
-            if (_fallbackLayer != null && !_fallbackLayer.isDisposed && _fallbackLayer.onStage)
-                return;
-
             GRoot root = GRoot.inst;
             if (root == null || root.isDisposed)
                 return;
 
-            GObject stale = root.GetChild(FallbackLayerName);
-            if (stale != null && !stale.isDisposed)
+            if (_fallbackLayer == null || _fallbackLayer.isDisposed || !_fallbackLayer.onStage)
             {
-                stale.RemoveFromParent();
-                stale.Dispose();
-            }
+                GObject stale = root.GetChild(FallbackLayerName);
+                if (stale != null && !stale.isDisposed)
+                {
+                    stale.RemoveFromParent();
+                    stale.Dispose();
+                }
 
-            GComponent layer = new GComponent();
-            layer.name = FallbackLayerName;
-            layer.touchable = false;
-            layer.opaque = false;
-            layer.SetXY(0f, 0f);
-            layer.SetSize(root.width, root.height);
-            // 放到最底层（index 0），不压挡手牌/弹窗等前景 UI
-            root.AddChildAt(layer, 0);
-            _fallbackLayer = layer;
+                GComponent layer = new GComponent();
+                layer.name = FallbackLayerName;
+                layer.touchable = false;
+                layer.opaque = false;
+                layer.sortingOrder = 0;
+                layer.SetXY(0f, 0f);
+                layer.SetSize(root.width, root.height);
+                // 与 BoardTeammateRedPresenter 统一：使用 AddChild + sortingOrder = 0，避免修改 GRoot 首索引（index 0）
+                root.AddChild(layer);
+                _fallbackLayer = layer;
+            }
+            else if (Math.Abs(_fallbackLayer.width - root.width) > 0.5f || Math.Abs(_fallbackLayer.height - root.height) > 0.5f)
+            {
+                _fallbackLayer.SetSize(root.width, root.height);
+            }
         }
 
         private void DisposeSlot(LandOverlaySlot slot)
@@ -378,6 +385,15 @@ namespace DyingMessageMod
 
         private void EnsureSharedResources()
         {
+            if (_resourcesReady)
+            {
+                if (AreSharedResourcesAliveSafe())
+                    return;
+
+                // 已构建的共享原生资产若在极端情况下被外部回收，先解绑清理残余句柄再允许重建一次
+                DisposeSharedResources();
+            }
+
             if (_resourcesAttempted)
                 return;
 
@@ -387,7 +403,13 @@ namespace DyingMessageMod
                 byte[] redRgba = RadialGlowTextureMath.GenerateRgba32Bytes(AlertSeverity.Lethal);
                 byte[] orangeRgba = RadialGlowTextureMath.GenerateRgba32Bytes(AlertSeverity.Warning);
                 BuildSharedResourcesSafe(redRgba, orangeRgba);
-                if (!_use3DMode && !_fallbackLogged)
+                _resourcesReady = AreSharedResourcesAliveSafe();
+                if (!_resourcesReady)
+                {
+                    ReleaseSharedResourcesSafe();
+                    _use3DMode = false;
+                }
+                else if (!_use3DMode && !_fallbackLogged)
                 {
                     _fallbackLogged = true;
                     _log?.Info("陷阱地块光环未找到可用透明 3D Shader，已自动切换至 2D 屏幕投影降级模式。");
@@ -396,6 +418,7 @@ namespace DyingMessageMod
             catch (Exception ex)
             {
                 ReleaseSharedResourcesSafe();
+                _resourcesReady = false;
                 _use3DMode = false;
                 if (!_fallbackLogged)
                 {
@@ -447,10 +470,30 @@ namespace DyingMessageMod
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
+        private bool AreSharedResourcesAliveSafe()
+        {
+            if (_redRadialTexture == null || _orangeRadialTexture == null)
+                return false;
+
+            if (_use3DMode)
+            {
+                return _red3DMaterial != null &&
+                       _orange3DMaterial != null &&
+                       _sharedQuadMesh != null;
+            }
+
+            return _redFallbackNTexture != null &&
+                   !_redFallbackNTexture.disposed &&
+                   _orangeFallbackNTexture != null &&
+                   !_orangeFallbackNTexture.disposed;
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
         private static Texture2D CreateRadialTextureSafe(byte[] rgba, string name)
         {
             int size = RadialGlowTextureMath.TextureSize;
             Texture2D tex = new Texture2D(size, size, TextureFormat.RGBA32, mipChain: false);
+            tex.hideFlags = HideFlags.DontUnloadUnusedAsset;
             tex.name = name;
             tex.wrapMode = TextureWrapMode.Clamp;
             tex.filterMode = FilterMode.Bilinear;
@@ -475,6 +518,7 @@ namespace DyingMessageMod
             if (shader != null)
             {
                 Material mat = new Material(shader);
+                mat.hideFlags = HideFlags.DontUnloadUnusedAsset;
                 mat.name = "__DyingMessage_TrapLandMat_Sprites_" + suffix;
                 mat.mainTexture = tex;
                 mat.color = Color.white;
@@ -486,6 +530,7 @@ namespace DyingMessageMod
             if (shader != null)
             {
                 Material mat = new Material(shader);
+                mat.hideFlags = HideFlags.DontUnloadUnusedAsset;
                 mat.name = "__DyingMessage_TrapLandMat_URPParticles_" + suffix;
                 mat.SetFloat("_Surface", 1f);
                 mat.SetFloat("_Blend", 0f);
@@ -506,6 +551,7 @@ namespace DyingMessageMod
             if (shader != null)
             {
                 Material mat = new Material(shader);
+                mat.hideFlags = HideFlags.DontUnloadUnusedAsset;
                 mat.name = "__DyingMessage_TrapLandMat_FGUI_" + suffix;
                 mat.mainTexture = tex;
                 mat.SetInt(ShaderConfig.ID_BlendSrcFactor, (int)UnityBlendMode.SrcAlpha);
@@ -523,6 +569,7 @@ namespace DyingMessageMod
         private static Mesh CreateUnitXZQuadMeshSafe()
         {
             Mesh mesh = new Mesh();
+            mesh.hideFlags = HideFlags.DontUnloadUnusedAsset;
             mesh.name = "__DyingMessage_TrapLandQuadMesh";
             mesh.vertices = new Vector3[]
             {
@@ -802,32 +849,32 @@ namespace DyingMessageMod
             if (_red3DMaterial != null)
             {
                 UnityEngine.Object.Destroy(_red3DMaterial);
-                _red3DMaterial = null;
             }
+            _red3DMaterial = null;
 
             if (_orange3DMaterial != null)
             {
                 UnityEngine.Object.Destroy(_orange3DMaterial);
-                _orange3DMaterial = null;
             }
+            _orange3DMaterial = null;
 
             if (_sharedQuadMesh != null)
             {
                 UnityEngine.Object.Destroy(_sharedQuadMesh);
-                _sharedQuadMesh = null;
             }
+            _sharedQuadMesh = null;
 
             if (_redRadialTexture != null)
             {
                 UnityEngine.Object.Destroy(_redRadialTexture);
-                _redRadialTexture = null;
             }
+            _redRadialTexture = null;
 
             if (_orangeRadialTexture != null)
             {
                 UnityEngine.Object.Destroy(_orangeRadialTexture);
-                _orangeRadialTexture = null;
             }
+            _orangeRadialTexture = null;
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]

@@ -207,16 +207,32 @@ Add-Buff $s8Sturdy 20002 1              # 坚固单次最多 1 伤 → 2 血存�
 $r8Sturdy = $evalMethod.Invoke($null, @($s8Sturdy, $defaultOpt))
 
 $s8AirbagExceed = New-Snapshot -Hp 3 -MaxHp 10 -Energy 6
-[void]$s8AirbagExceed.SelfRelicIds.Add(50086)  # 4 > 3 触发安全气囊归 0
+[void]$s8AirbagExceed.SelfRelicIds.Add(50086)  # 4 > 3 致命伤触发安全气囊归 0（不亮红不亮橙）
 Add-Card $s8AirbagExceed 50 21004 $true $true
 $r8AirbagExceed = $evalMethod.Invoke($null, @($s8AirbagExceed, $defaultOpt))
 
 $s8AirbagExact = New-Snapshot -Hp 4 -MaxHp 10 -Energy 6
-[void]$s8AirbagExact.SelfRelicIds.Add(50086)   # 4 == 4 未“超过”当前生命值，不触发安全气囊
+[void]$s8AirbagExact.SelfRelicIds.Add(50086)   # 4 == 4 致命伤同样触发安全气囊归 0（不亮红不亮橙）
 Add-Card $s8AirbagExact 50 21004 $true $true
 $r8AirbagExact = $evalMethod.Invoke($null, @($s8AirbagExact, $defaultOpt))
 
-Assert-True ((-not $r8Scale.LethalCardGuids.Contains(50)) -and (-not $r8Lock.LethalCardGuids.Contains(50)) -and (-not $r8Sturdy.LethalCardGuids.Contains(50)) -and (-not $r8AirbagExceed.LethalCardGuids.Contains(50)) -and $r8AirbagExact.LethalCardGuids.Contains(50)) "进阶8：叠层减伤、锁血、坚固封顶与安全气囊(>HP触发/==HP不触发)边界正确"
+$s8AirbagLowEnergy = New-Snapshot -Hp 4 -MaxHp 10 -Energy 5
+[void]$s8AirbagLowEnergy.SelfRelicIds.Add(50086) # 4 == 4 但充能仅 5 < 6，无法触发气囊 → 致死亮红
+Add-Card $s8AirbagLowEnergy 50 21004 $true $true
+$r8AirbagLowEnergy = $evalMethod.Invoke($null, @($s8AirbagLowEnergy, $defaultOpt))
+
+$s8AirbagNonLethal = New-Snapshot -Hp 5 -MaxHp 10 -Energy 6
+[void]$s8AirbagNonLethal.SelfRelicIds.Add(50086) # 4 < 5 非致命伤不触发安全气囊，实扣 4 血 → 不亮红但亮橙
+Add-Card $s8AirbagNonLethal 50 21004 $true $true
+$r8AirbagNonLethal = $evalMethod.Invoke($null, @($s8AirbagNonLethal, $defaultOpt))
+
+Assert-True ((-not $r8Scale.LethalCardGuids.Contains(50)) `
+    -and (-not $r8Lock.LethalCardGuids.Contains(50)) `
+    -and (-not $r8Sturdy.LethalCardGuids.Contains(50)) `
+    -and (-not $r8AirbagExceed.LethalCardGuids.Contains(50)) -and (-not $r8AirbagExceed.WarningCardGuids.Contains(50)) `
+    -and (-not $r8AirbagExact.LethalCardGuids.Contains(50)) -and (-not $r8AirbagExact.WarningCardGuids.Contains(50)) `
+    -and $r8AirbagLowEnergy.LethalCardGuids.Contains(50) `
+    -and (-not $r8AirbagNonLethal.LethalCardGuids.Contains(50)) -and $r8AirbagNonLethal.WarningCardGuids.Contains(50)) "进阶8：叠层减伤、锁血、坚固封顶与安全气囊(>=HP致命免伤/充能不足仍致死/<HP非致命不触发亮橙)边界正确"
 
 # =====================================================================
 # 进阶边界 9：主动技能「嘬你一口」(10601) 半血条件 + 隐藏被动「有好有坏」(11011) + DelayRound 过滤

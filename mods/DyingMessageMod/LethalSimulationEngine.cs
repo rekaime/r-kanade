@@ -1003,8 +1003,9 @@ namespace DyingMessageMod
                     dmg = maxCap;
                 }
 
-                // 安全气囊：若受到“超过当前生命值”的伤害且充能 >= 消耗值，则消耗充能使本次伤害变为 0
-                if (airbagIndex >= 0 && dmg > hp)
+                // 安全气囊（50086）：受到致命伤害（dmg >= hp，即足以使生命值归零）且充能 >= 消耗值时，消耗充能使本次伤害变为 0
+                // 注：配表字面写“超过当前生命值”，实际服务端按致死即免伤（dmg >= hp）结算
+                if (airbagIndex >= 0 && dmg >= hp)
                 {
                     int cost = mods[airbagIndex].Value;
                     if (energy >= cost)

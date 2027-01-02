@@ -359,6 +359,8 @@ namespace DyingMessageMod
             }
         }
 
+        private const int MaxAsyncRetargetDepth = 2;
+
         private void OnOutlineAsyncCompleted(
             CharacterOutlineController ctrl,
             CharacterAnimator anim,
@@ -366,7 +368,8 @@ namespace DyingMessageMod
             AlertSeverity inFlightSeverity,
             int expectedSession,
             int expectedOp,
-            UniTask.Awaiter awaiter)
+            UniTask.Awaiter awaiter,
+            int retargetDepth = 0)
         {
             slot.OutlineLoadInFlight = false;
             slot.InFlightSeverity = AlertSeverity.None;
@@ -419,6 +422,10 @@ namespace DyingMessageMod
                             {
                                 CompleteAwaiterSafe(restore);
                             }
+                            else
+                            {
+                                restore.OnCompleted(() => CompleteDetachedRestoreSafe(ctrl, anim, slot, restore));
+                            }
                         }
                         break;
 
@@ -433,12 +440,34 @@ namespace DyingMessageMod
 
                     case OutlineSyncAction.ApplyRed:
                     case OutlineSyncAction.ApplyWarning:
+                        if (retargetDepth >= MaxAsyncRetargetDepth)
+                        {
+                            // 超过单次异步回调链重瞄上限时绝不发射无追踪写入，直接降级至 2D 兜底框
+                            DegradeSlotToFallback(slot, "原生轮廓异步重瞄超过上限");
+                            return;
+                        }
+
                         AlertSeverity retarget = action == OutlineSyncAction.ApplyRed ? AlertSeverity.Lethal : AlertSeverity.Warning;
                         UniTask.Awaiter sync = StartSetOutlineSafe(ctrl, true, ResolveOutlineColor(retarget));
                         if (sync.IsCompleted)
                         {
                             CompleteAwaiterSafe(sync);
+                            if (!AreOutlineMaterialsReadySafe(ctrl))
+                            {
+                                DegradeSlotToFallback(slot, "原生轮廓材质二次加载未就绪");
+                                return;
+                            }
                             slot.AppliedSeverity = retarget;
+                        }
+                        else
+                        {
+                            slot.OutlineOpVersion++;
+                            int nextSession = _sessionVersion;
+                            int nextOp = slot.OutlineOpVersion;
+                            slot.OutlineLoadInFlight = true;
+                            slot.InFlightSeverity = retarget;
+                            slot.AppliedSeverity = AlertSeverity.None;
+                            sync.OnCompleted(() => OnOutlineAsyncCompleted(ctrl, anim, slot, retarget, nextSession, nextOp, sync, retargetDepth + 1));
                         }
                         break;
 
@@ -450,6 +479,31 @@ namespace DyingMessageMod
             catch (Exception ex)
             {
                 DegradeSlotToFallback(slot, ex.Message);
+            }
+        }
+
+        private void CompleteDetachedRestoreSafe(
+            CharacterOutlineController ctrl,
+            CharacterAnimator anim,
+            TeammateSlot slot,
+            UniTask.Awaiter awaiter)
+        {
+            try
+            {
+                CompleteAwaiterSafe(awaiter);
+                // 若异步恢复原生橙色落地时 Mark 悬停已结束且本 Mod 未重新接管，清除由本次异步恢复写入的残留橙边
+                if (IsUnityObjectAliveSafe(ctrl) &&
+                    !IsNativeMarkedSafe(anim) &&
+                    (slot == null || !slot.ModOwnsOutline) &&
+                    ReadOutlineActiveFlagSafe(ctrl) &&
+                    IsCurrentOutlineColorSafe(ctrl, NativeMarkOrangeColor))
+                {
+                    ForceClearOutlineSyncSafe(ctrl);
+                }
+            }
+            catch (Exception ex)
+            {
+                _log?.Warn("轮廓异步恢复收尾回调异常：" + ex.Message);
             }
         }
 
@@ -578,17 +632,25 @@ namespace DyingMessageMod
 
         private void EnsureFallbackLayer(GRoot root)
         {
-            if (_fallbackLayer == null || _fallbackLayer.isDisposed)
+            if (_fallbackLayer == null || _fallbackLayer.isDisposed || !_fallbackLayer.onStage)
             {
+                GObject stale = root.GetChild(FallbackLayerName);
+                if (stale != null && !stale.isDisposed)
+                {
+                    stale.RemoveFromParent();
+                    stale.Dispose();
+                }
+
                 _fallbackLayer = new GComponent();
                 _fallbackLayer.name = FallbackLayerName;
                 _fallbackLayer.opaque = false;
                 _fallbackLayer.touchable = false;
                 _fallbackLayer.sortingOrder = 0;
+                _fallbackLayer.SetXY(0f, 0f);
+                _fallbackLayer.SetSize(root.width, root.height);
                 root.AddChild(_fallbackLayer);
             }
-
-            if (Math.Abs(_fallbackLayer.width - root.width) > 0.5f || Math.Abs(_fallbackLayer.height - root.height) > 0.5f)
+            else if (Math.Abs(_fallbackLayer.width - root.width) > 0.5f || Math.Abs(_fallbackLayer.height - root.height) > 0.5f)
             {
                 _fallbackLayer.SetSize(root.width, root.height);
             }
@@ -739,6 +801,16 @@ namespace DyingMessageMod
                 return true;
 
             return MatchesColor(c, OutlineRedColor) || MatchesColor(c, OutlineWarningColor);
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static bool IsCurrentOutlineColorSafe(CharacterOutlineController ctrl, Color target)
+        {
+            if (ctrl == null || FieldOutlineColor == null)
+                return false;
+
+            object raw = FieldOutlineColor.GetValue(ctrl);
+            return raw is Color c && MatchesColor(c, target);
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]

@@ -22,7 +22,7 @@ namespace DyingMessageMod
     }
 
     /// <summary>
-    /// 死亡讯息 v1.1.0：
+    /// 死亡讯息 v1.1.1：
     /// 通用触发源双级（扣血橙 Warning / 致死红 Error）纯色彩预警，红优先于橙；
     /// 覆盖手牌效果牌/自伤牌、棋盘存活队友、自伤主动技能、侦探随机事件斩杀线与二选一弹窗及动态地格陷阱，
     /// 自动结算畸变组件、筹码、狂暴/标记/易伤、各类持续与一次性减伤护盾、陷阱免疫、锁血与安全气囊。
@@ -61,14 +61,15 @@ namespace DyingMessageMod
         private Core.Mark.MarkSignal _subscribedMarkSignal;
         private IDisposable _landBuffsRpcSub;
         private bool _gameEventsHooked;
-        private bool _inBattleScene;
-        private bool _dirty;
+        private volatile bool _runtimeEnabled;
+        private volatile bool _inBattleScene;
+        private volatile bool _dirty;
         private DateTime _lastSyncUtc = DateTime.MinValue;
         private int _consecutiveErrors;
         private bool _circuitBroken;
 
         public override string Name => "死亡讯息";
-        public override string Version => "1.1.0";
+        public override string Version => "1.1.1";
         public override string Author => "rekaime";
         public override string Description =>
             "隔壁家哥哥一滴血的时候吃汉堡，触发了畸变组件的效果牌扣血倒下了，你可千万别学他。";
@@ -102,6 +103,7 @@ namespace DyingMessageMod
                 Config.SaveIfDirty();
                 _cfg.LoadFrom(Config);
             }
+            _runtimeEnabled = _cfg.Enabled;
 
             _teammatePresenter = new BoardTeammateRedPresenter(Log);
             _trapLandPresenter = new BoardTrapLandRedPresenter(Log);
@@ -136,6 +138,7 @@ namespace DyingMessageMod
                     _cfg.LoadFrom(Config);
                 }
 
+                _runtimeEnabled = _cfg.Enabled;
                 ResetErrorCircuit();
 
                 if (!_cfg.Enabled)
@@ -162,7 +165,7 @@ namespace DyingMessageMod
         public override void OnUpdate()
         {
             // 大厅、停用或熔断态零开销门控
-            if (!_cfg.Enabled || _circuitBroken)
+            if (!_runtimeEnabled || _circuitBroken)
                 return;
 
             // 若初始化时尚未创建 SceneManager 单例，则在首次进战前延迟挂载
@@ -236,8 +239,12 @@ namespace DyingMessageMod
                 if (!MatchRiskSnapshotReader.IsInBattleSceneSafe())
                 {
                     _inBattleScene = false;
+                    DisposeSceneVisualResources();
                 }
-                ClearVisuals();
+                else
+                {
+                    ClearVisuals();
+                }
                 return;
             }
 
@@ -273,6 +280,7 @@ namespace DyingMessageMod
 
         private void ActivateRuntimeHooks()
         {
+            _runtimeEnabled = _cfg.Enabled;
             TrySubscribeSceneManager();
             _inBattleScene = MatchRiskSnapshotReader.IsInBattleSceneSafe();
             SubscribeGameEvents();
@@ -285,6 +293,7 @@ namespace DyingMessageMod
 
         private void DeactivateRuntimeHooks()
         {
+            _runtimeEnabled = false;
             UnsubscribeSceneManager();
             UnsubscribeCardAndFightSignals();
             UnsubscribeGameEvents();
@@ -302,6 +311,11 @@ namespace DyingMessageMod
         private void CleanupAll()
         {
             DeactivateRuntimeHooks();
+            DisposeSceneVisualResources();
+        }
+
+        private void DisposeSceneVisualResources()
+        {
             _cardPresenter.DisposeSharedResources();
             _teammatePresenter?.ClearAll();
             _trapLandPresenter?.DisposeSharedResources();
@@ -530,9 +544,9 @@ namespace DyingMessageMod
             {
                 _dirty = false;
                 UnsubscribeCardAndFightSignals();
-                ClearVisuals();
+                DisposeSceneVisualResources();
             }
-            else if (_cfg.Enabled)
+            else if (_runtimeEnabled)
             {
                 TrySubscribeCardAndFightSignals();
                 _dirty = true;
@@ -565,7 +579,7 @@ namespace DyingMessageMod
 
         private void MarkDirty()
         {
-            if (_cfg.Enabled && _inBattleScene)
+            if (_runtimeEnabled && _inBattleScene)
             {
                 _dirty = true;
             }

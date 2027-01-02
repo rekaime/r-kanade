@@ -526,17 +526,20 @@ namespace DyingMessageMod
 
             if (entry.UsingGlowTexture)
             {
-                if (severityChanged && entry.Overlay is GImage img)
+                if (entry.Overlay is GImage img)
                 {
                     NTexture targetTex = EnsureSharedGlowTexture(desiredSeverity);
                     if (targetTex != null && !targetTex.disposed)
                     {
-                        img.texture = targetTex;
-                        entry.AppliedSeverity = desiredSeverity;
+                        if (severityChanged || !ReferenceEquals(img.texture, targetTex))
+                        {
+                            img.texture = targetTex;
+                            entry.AppliedSeverity = desiredSeverity;
+                        }
                     }
                     else
                     {
-                        // 单色贴图罕见构建失败时，降级切换为对应色级 GGraph，杜绝用旧红图误画橙色警告
+                        // 单色贴图罕见构建失败或底层原生纹理失效时，降级切换为对应色级 GGraph，杜绝用失效贴图/旧色误画
                         DegradeEntryToFallbackGraph(entry, desiredSeverity, w, h, fallbackBorder, fallbackCorner);
                         EnsureOverlayTopAndVisible(entry);
                         return;
@@ -694,18 +697,30 @@ namespace DyingMessageMod
         private NTexture EnsureSharedGlowTexture(AlertSeverity severity)
         {
             bool isWarning = severity == AlertSeverity.Warning;
+            NTexture existing = isWarning ? _orangeGlowTexture : _redGlowTexture;
+            Texture2D existingNative = isWarning ? _orangeNativeTexture : _redNativeTexture;
+
+            if (existing != null)
+            {
+                if (!existing.disposed && IsNativeTextureAliveSafe(existingNative))
+                    return existing;
+
+                // 底层 Unity Texture2D 失效或包装层 NTexture 被外部释放时，先彻底清理原生句柄并允许重建一次
+                ReleaseSingleGlowTextureSafe(isWarning);
+                if (isWarning)
+                    _orangeGlowTextureAttempted = false;
+                else
+                    _redGlowTextureAttempted = false;
+            }
+
             if (isWarning)
             {
-                if (_orangeGlowTexture != null && !_orangeGlowTexture.disposed)
-                    return _orangeGlowTexture;
                 if (_orangeGlowTextureAttempted)
                     return null;
                 _orangeGlowTextureAttempted = true;
             }
             else
             {
-                if (_redGlowTexture != null && !_redGlowTexture.disposed)
-                    return _redGlowTexture;
                 if (_redGlowTextureAttempted)
                     return null;
                 _redGlowTextureAttempted = true;
@@ -771,10 +786,17 @@ namespace DyingMessageMod
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
+        private static bool IsNativeTextureAliveSafe(Texture2D tex)
+        {
+            return tex != null;
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
         private void BuildSharedGlowTextureSafe(byte[] rgba, bool isWarning)
         {
             int size = RedGlowTextureMath.TextureSize;
             Texture2D tex = new Texture2D(size, size, TextureFormat.RGBA32, mipChain: false);
+            tex.hideFlags = HideFlags.DontUnloadUnusedAsset;
             // 创建后即刻落字段，确保后续 NTexture 包装异常时 ReleaseSingleGlowTextureSafe 可完整销毁原生贴图
             if (isWarning)
                 _orangeNativeTexture = tex;
@@ -838,8 +860,8 @@ namespace DyingMessageMod
                 if (_orangeNativeTexture != null)
                 {
                     UnityEngine.Object.Destroy(_orangeNativeTexture);
-                    _orangeNativeTexture = null;
                 }
+                _orangeNativeTexture = null;
             }
             else
             {
@@ -852,8 +874,8 @@ namespace DyingMessageMod
                 if (_redNativeTexture != null)
                 {
                     UnityEngine.Object.Destroy(_redNativeTexture);
-                    _redNativeTexture = null;
                 }
+                _redNativeTexture = null;
             }
         }
 

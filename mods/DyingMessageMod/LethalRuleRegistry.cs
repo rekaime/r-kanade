@@ -307,7 +307,7 @@ namespace DyingMessageMod
         public const int BuffSnakeDollId = 5006001;
         public const int RelicWhetstoneId = 50082;        // 磨刀石：HP <= 50% MaxHP 时获得 -1 伤
         public const int BuffWhetstoneActiveId = 5008202;
-        public const int RelicAirbagId = 50086;           // 安全气囊：受到超过当前生命值的伤害消耗 6 充能归零；受伤后 +1 充能
+        public const int RelicAirbagId = 50086;           // 安全气囊：受到致命伤害（>= 当前生命值）时消耗 6 充能归零；受伤后 +1 充能
         public const int BuffAirbagId = 5008601;
         public const int AirbagEnergyCost = 6;
 
@@ -509,7 +509,7 @@ namespace DyingMessageMod
             // ---- 单次伤害上限封顶 ----
             new DamageModifierRule("buff_sturdy_cap1", RuleSourceKind.HeroBuff, 20002, 0, DamageModifierOp.CapMax, 1, DamageChannelMask.DirectAndTrap),
 
-            // ---- 安全气囊（超出当前 HP 时消耗 6 充能归零） ----
+            // ---- 安全气囊（受到致命伤害 >= 当前 HP 时消耗 6 充能归零） ----
             new DamageModifierRule("relic_airbag", RuleSourceKind.Relic, RelicAirbagId, BuffAirbagId, DamageModifierOp.AirbagExceedHpZero, AirbagEnergyCost, DamageChannelMask.DirectAndTrap),
 
             // ---- 承伤增加 (+) ----
