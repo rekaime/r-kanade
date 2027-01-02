@@ -22,9 +22,9 @@ namespace DyingMessageMod
     }
 
     /// <summary>
-    /// 死亡讯息 v1.1.1：
+    /// 死亡讯息 v1.2.0：
     /// 通用触发源双级（扣血橙 Warning / 致死红 Error）纯色彩预警，红优先于橙；
-    /// 覆盖手牌效果牌/自伤牌、棋盘存活队友、自伤主动技能、侦探随机事件斩杀线与二选一弹窗及动态地格陷阱，
+    /// 覆盖手牌效果牌/自伤牌、棋盘存活队友、自伤主动技能、侦探随机事件斩杀线与二选一弹窗、动态地格陷阱及独立危险 Buff 横排栏，
     /// 自动结算畸变组件、筹码、狂暴/标记/易伤、各类持续与一次性减伤护盾、陷阱免疫、锁血与安全气囊。
     /// </summary>
     public sealed class DyingMessageController : ModBase
@@ -34,6 +34,7 @@ namespace DyingMessageMod
 
         private readonly DyingMessageConfig _cfg = new DyingMessageConfig();
         private readonly HandCardRedPresenter _cardPresenter = new HandCardRedPresenter();
+        private DangerBuffBarPresenter _dangerBuffPresenter;
         private BoardTeammateRedPresenter _teammatePresenter;
         private BoardTrapLandRedPresenter _trapLandPresenter;
 
@@ -69,7 +70,7 @@ namespace DyingMessageMod
         private bool _circuitBroken;
 
         public override string Name => "死亡讯息";
-        public override string Version => "1.1.1";
+        public override string Version => "1.2.0";
         public override string Author => "rekaime";
         public override string Description =>
             "隔壁家哥哥一滴血的时候吃汉堡，触发了畸变组件的效果牌扣血倒下了，你可千万别学他。";
@@ -105,6 +106,7 @@ namespace DyingMessageMod
             }
             _runtimeEnabled = _cfg.Enabled;
 
+            _dangerBuffPresenter = new DangerBuffBarPresenter(_cardPresenter);
             _teammatePresenter = new BoardTeammateRedPresenter(Log);
             _trapLandPresenter = new BoardTrapLandRedPresenter(Log);
             ResetErrorCircuit();
@@ -116,7 +118,7 @@ namespace DyingMessageMod
             }
 
             Log.Info(string.Format(
-                "死亡讯息 v{0} 已就绪（enabled={1}，致死红={2}，扣血橙={3}，手牌={4}，友伤={5}，主动技能={6}，地块={7}）。",
+                "死亡讯息 v{0} 已就绪（enabled={1}，致死红={2}，扣血橙={3}，手牌={4}，友伤={5}，主动技能={6}，地块={7}，状态={8}）。",
                 Version,
                 _cfg.Enabled,
                 _cfg.EnableLethalAlert,
@@ -124,7 +126,8 @@ namespace DyingMessageMod
                 _cfg.EnableCardAlert,
                 _cfg.EnableTeammateAlert,
                 _cfg.EnableSkillAlert,
-                _cfg.EnableTrapLandAlert));
+                _cfg.EnableTrapLandAlert,
+                _cfg.EnableBuffAlert));
         }
 
         public override void OnConfigChanged()
@@ -256,6 +259,7 @@ namespace DyingMessageMod
                 EnableTeammateRed = _cfg.EnableTeammateAlert,
                 EnableSkillRed = _cfg.EnableSkillAlert,
                 EnableTrapLandRed = _cfg.EnableTrapLandAlert,
+                EnableBuffAlert = _cfg.EnableBuffAlert,
                 TeammateRedOnlyOnMyTurn = true,
                 TrapLandRedOnlyOnMyTurn = true,
                 HandCardOnlyWhenUsable = true,
@@ -268,6 +272,11 @@ namespace DyingMessageMod
                 result,
                 frame.SkillCom,
                 frame.EventChoiceButtons);
+
+            _dangerBuffPresenter?.Sync(
+                frame.BattleInfoUi,
+                frame.LiveSelfBuffsById,
+                result);
 
             _teammatePresenter?.Sync(
                 frame.TeammateCharacters,
@@ -316,6 +325,8 @@ namespace DyingMessageMod
 
         private void DisposeSceneVisualResources()
         {
+            // 先解绑独立危险 Buff 栏对共享九宫格纹理的引用，再释放底层 Texture2D
+            _dangerBuffPresenter?.ClearAll();
             _cardPresenter.DisposeSharedResources();
             _teammatePresenter?.ClearAll();
             _trapLandPresenter?.DisposeSharedResources();
@@ -323,6 +334,7 @@ namespace DyingMessageMod
 
         private void ClearVisuals()
         {
+            _dangerBuffPresenter?.ClearAll();
             _cardPresenter.ClearAll();
             _teammatePresenter?.ClearAll();
             _trapLandPresenter?.ClearAll();
@@ -562,14 +574,26 @@ namespace DyingMessageMod
 
         private void OnReadyFight(bool hideHandCard, UIPanelType panelType)
         {
-            // 对齐宿主 HandCardPanel.ReadyFight：仅在进入/退出 PK 战斗面板时处理，忽略 ATM 等无关弹窗派发
-            if (panelType != (UIPanelType)0 && panelType != (UIPanelType)203)
+            // 对齐宿主 HandCardPanel(203) / BattleInfoPanel(201) ReadyFight：仅在进入/退出 PK 战斗面板时按面板范围清理，避免无关单面板事件导致闪烁
+            if (panelType != (UIPanelType)0 && panelType != (UIPanelType)201 && panelType != (UIPanelType)203)
                 return;
 
             if (hideHandCard)
             {
-                // 进入 PK 战斗立即清理手牌、棋盘队友轮廓与陷阱地块，避免 3D 轮廓后台空跑或 2D 框穿透 PK 界面
-                ClearVisuals();
+                if (panelType == (UIPanelType)201)
+                {
+                    _dangerBuffPresenter?.ClearAll();
+                }
+                else if (panelType == (UIPanelType)203)
+                {
+                    _cardPresenter.ClearAll();
+                    _teammatePresenter?.ClearAll();
+                    _trapLandPresenter?.ClearAll();
+                }
+                else
+                {
+                    ClearVisuals();
+                }
             }
             else
             {

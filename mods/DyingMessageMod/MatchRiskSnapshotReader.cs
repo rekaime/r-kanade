@@ -24,6 +24,8 @@ namespace DyingMessageMod
         public List<UIHandCard_Button_Card> CardButtons;
         public UIHandCard_Com_Skill SkillCom;
         public List<UILandEvent_Button_Card> EventChoiceButtons;
+        public UIBattleInfoPanel BattleInfoUi;
+        public Dictionary<int, Buff> LiveSelfBuffsById;
         public Dictionary<long, Character> TeammateCharacters;
         public Dictionary<int, UnitLand> TrapLandUnits;
     }
@@ -143,8 +145,9 @@ namespace DyingMessageMod
                 }
             }
 
-            // 4) 本机全部 Buff（直接遍历 _buffDict，确保包含 IsShow=false 的隐藏 Buff）
+            // 4) 本机全部 Buff（直接遍历 _buffDict，确保包含 IsShow=false 的隐藏 Buff，同时记录 KeepRound/UniqueId 及供独立危险栏复用的实时 Buff 对象）
             BuffContainer buffContainer = selfData.buffContainer;
+            Dictionary<int, Buff> liveSelfBuffsById = null;
             if (buffContainer != null && buffContainer._buffDict != null)
             {
                 foreach (KeyValuePair<long, Buff> kv in buffContainer._buffDict)
@@ -152,12 +155,46 @@ namespace DyingMessageMod
                     Buff b = kv.Value;
                     if (b == null)
                         continue;
-                    snap.SelfBuffs.Add(new BuffInstanceSnapshot(b.BuffId, b.Progress, b.DelayRound));
+                    snap.SelfBuffs.Add(new BuffInstanceSnapshot(b.BuffId, b.Progress, b.DelayRound, b.KeepRound, b.UniqueId));
+
+                    if (b.DelayRound <= 0)
+                    {
+                        TurnEndBuffHazardRule buffRule = LethalRuleRegistry.TryMatchTurnEndBuffRule(
+                            b.BuffId,
+                            LethalRuleRegistry.DefaultTurnEndBuffRules);
+                        if (buffRule != null &&
+                            LethalSimulationEngine.IsBuffOnTriggerTurn(b.Progress, b.KeepRound, buffRule.TriggerMode))
+                        {
+                            if (liveSelfBuffsById == null)
+                                liveSelfBuffsById = new Dictionary<int, Buff>(4);
+
+                            // 仅从已命中触发回合的实例中挑选展示代表，避免未触发的高层/长回合实例覆盖当前角标
+                            if (!liveSelfBuffsById.TryGetValue(b.BuffId, out Buff prev) ||
+                                ShouldPreferDisplayBuff(b, prev, buffRule.TriggerMode))
+                            {
+                                liveSelfBuffsById[b.BuffId] = b;
+                            }
+                        }
+                    }
                 }
             }
 
-            // 5) 手牌与主动技能 UI 引用（PK 战斗中 HandCardPanel 仅缩放到 (0,0) 而 visible 保持 true，须严格隔离）
+            // 5) 手牌、主动技能与 BattleInfoPanel UI 引用（PK 战斗中面板仅缩放到 (0,0) 而 visible 保持 true，须严格隔离）
             bool inFight = glm.fight != null && glm.fight.fightStatus;
+            UIBattleInfoPanel battleInfoUi = null;
+            if (!inFight && battle.battleInfo != null)
+            {
+                UIBattleInfoPanel biUi = battle.battleInfo.UIObject;
+                if (biUi != null &&
+                    !biUi.isDisposed &&
+                    biUi.visible &&
+                    biUi.onStage &&
+                    biUi.scaleX > 0.01f &&
+                    biUi.scaleY > 0.01f)
+                {
+                    battleInfoUi = biUi;
+                }
+            }
             HandCardPanel handPanel = battle.handCard;
             List<UIHandCard_Button_Card> cardButtons = null;
             UIHandCard_Com_Skill skillCom = null;
@@ -316,9 +353,39 @@ namespace DyingMessageMod
             frame.CardButtons = cardButtons;
             frame.SkillCom = skillCom;
             frame.EventChoiceButtons = eventChoiceButtons;
+            frame.BattleInfoUi = battleInfoUi;
+            frame.LiveSelfBuffsById = liveSelfBuffsById;
             frame.TeammateCharacters = teammateChars;
             frame.TrapLandUnits = trapLandUnits;
             return frame;
+        }
+
+        private static bool ShouldPreferDisplayBuff(Buff candidate, Buff current, BuffTriggerMode mode)
+        {
+            if (current == null)
+                return true;
+
+            if (mode == BuffTriggerMode.OnFinalKeepRound)
+            {
+                if (candidate.KeepRound > 0 && current.KeepRound > 0 && candidate.KeepRound != current.KeepRound)
+                    return candidate.KeepRound < current.KeepRound;
+                return candidate.Progress > current.Progress;
+            }
+
+            if (mode == BuffTriggerMode.OnFinalProgressStack)
+            {
+                if (candidate.Progress != current.Progress)
+                    return candidate.Progress < current.Progress;
+                if (candidate.KeepRound > 0 && current.KeepRound > 0 && candidate.KeepRound != current.KeepRound)
+                    return candidate.KeepRound < current.KeepRound;
+                return false;
+            }
+
+            if (candidate.Progress != current.Progress)
+                return candidate.Progress > current.Progress;
+            if (candidate.KeepRound > 0 && current.KeepRound > 0 && candidate.KeepRound != current.KeepRound)
+                return candidate.KeepRound < current.KeepRound;
+            return false;
         }
 
         private static List<UILandEvent_Button_Card> TryCaptureEventChoicePopup(List<int> outCandidateIds)

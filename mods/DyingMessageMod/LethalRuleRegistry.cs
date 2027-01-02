@@ -268,11 +268,72 @@ namespace DyingMessageMod
     }
 
     /// <summary>
-    /// 当前版本全量审计后的默认规则注册表（表 A + 表 A-地格 + 表 A-事件 + 表 B）。
-    /// 后续新增畸变、卡牌、筹码、地格陷阱、全局事件或承伤 Buff 时只需在此追加声明条目，无需改动评估内核与 UI 代码。
+    /// 异步出伤 Buff 的触发回合判定模式（仅在即将出伤的触发回合挂载独立危险 Buff 栏，不含下回合初类 Buff）。
+    /// </summary>
+    public enum BuffTriggerMode
+    {
+        /// <summary>
+        /// 生效态（DelayRound <= 0）每回合结束触发。
+        /// </summary>
+        EveryTurnEnd = 0,
+
+        /// <summary>
+        /// 多回合倒计时到期引爆（DelayRound <= 0 且 KeepRound <= 1）。
+        /// </summary>
+        OnFinalKeepRound = 1,
+
+        /// <summary>
+        /// 叠层归零爆发（DelayRound <= 0 且 Progress == 1）。
+        /// </summary>
+        OnFinalProgressStack = 2,
+    }
+
+    /// <summary>
+    /// 表 C：声明式独立危险状态（本回合末/到期出伤 Buff）危害规则（纯数据，零 Unity 依赖）。
+    /// </summary>
+    public sealed class TurnEndBuffHazardRule
+    {
+        public readonly string Key;
+        public readonly int BuffId;
+        public readonly BuffTriggerMode TriggerMode;
+        public readonly int BaseDamage;
+        public readonly bool ScaleByStack;
+        public readonly bool CountZeroProgressAsOne;
+        public readonly bool DamageEqualsCurrentHp;
+        public readonly DamageChannel Channel;
+
+        public TurnEndBuffHazardRule(
+            string key,
+            int buffId,
+            BuffTriggerMode triggerMode,
+            int baseDamage,
+            DamageChannel channel,
+            bool scaleByStack = false,
+            bool countZeroProgressAsOne = false,
+            bool damageEqualsCurrentHp = false)
+        {
+            Key = key;
+            BuffId = buffId;
+            TriggerMode = triggerMode;
+            BaseDamage = baseDamage;
+            Channel = channel;
+            ScaleByStack = scaleByStack;
+            CountZeroProgressAsOne = countZeroProgressAsOne;
+            DamageEqualsCurrentHp = damageEqualsCurrentHp;
+        }
+    }
+
+    /// <summary>
+    /// 当前版本全量审计后的默认规则注册表（表 A + 表 A-地格 + 表 A-事件 + 表 B + 表 C）。
+    /// 后续新增畸变、卡牌、筹码、地格陷阱、全局事件、异步出伤 Buff 或承伤修正时只需在此追加声明条目，无需改动评估内核与 UI 代码。
     /// </summary>
     public static class LethalRuleRegistry
     {
+        // 独立危险状态栏：已从 Buff.bin 实核均含官方非空 Icon 且 IsShow=true（暂不纳入下回合初类 Buff）
+        public const int BuffWarmFlameId = 10490101;          // 温焰（Icon: UT_Buff_1049）：回合结束固定受 2 点伤害（孔雀扇 4 层实机日志实证）
+        public const int BuffRedPoisonId = 10081102;          // 赤红之毒（Icon: UT_Buff_RedDot）：每回合受 1 点伤害
+        public const int BuffMoneyBombId = 3020801;           // 金钱炸弹（Icon: UT_Buff_HotHongBao）：持续时间结束（KeepRound==1）对 2 格内造成 3 点伤害
+        public const int BuffRemodelId = 10009;               // 改造（Icon: UT_Buff_Gaizao）：层数归零时受到当前生命值的伤害
         // 侦探主动技能与全局事件 ID 常量（均已从 Event.bin / Skill.bin 核验）
         public const int SkillDetectiveEventSingleId = 10201; // 芬妮·麻烦制造者（未突破）：本回合停留后额外触发 1 次随机事件
         public const int SkillDetectiveEventChooseId = 10202; // 芬妮·麻烦制造者（突破）：从 2 个随机事件中选择 1 个立刻发动
@@ -577,6 +638,54 @@ namespace DyingMessageMod
                 channel: DamageChannel.HpLoss,
                 modes: MatchModeMask.Pvp),
         };
+
+        public static readonly TurnEndBuffHazardRule[] DefaultTurnEndBuffRules = new TurnEndBuffHazardRule[]
+        {
+            new TurnEndBuffHazardRule(
+                key: "buff_warm_flame",
+                buffId: BuffWarmFlameId,
+                triggerMode: BuffTriggerMode.EveryTurnEnd,
+                baseDamage: 2,
+                channel: DamageChannel.DirectDamage),
+
+            new TurnEndBuffHazardRule(
+                key: "buff_red_poison",
+                buffId: BuffRedPoisonId,
+                triggerMode: BuffTriggerMode.EveryTurnEnd,
+                baseDamage: 1,
+                channel: DamageChannel.DirectDamage),
+
+            new TurnEndBuffHazardRule(
+                key: "buff_money_bomb",
+                buffId: BuffMoneyBombId,
+                triggerMode: BuffTriggerMode.OnFinalKeepRound,
+                baseDamage: 3,
+                channel: DamageChannel.DirectDamage),
+
+            new TurnEndBuffHazardRule(
+                key: "buff_remodel",
+                buffId: BuffRemodelId,
+                triggerMode: BuffTriggerMode.OnFinalProgressStack,
+                baseDamage: 0,
+                channel: DamageChannel.DirectDamage,
+                damageEqualsCurrentHp: true),
+        };
+
+        public static TurnEndBuffHazardRule TryMatchTurnEndBuffRule(
+            int buffId,
+            IReadOnlyList<TurnEndBuffHazardRule> rules)
+        {
+            if (buffId <= 0 || rules == null)
+                return null;
+
+            for (int i = 0; i < rules.Count; i++)
+            {
+                TurnEndBuffHazardRule r = rules[i];
+                if (r != null && r.BuffId == buffId)
+                    return r;
+            }
+            return null;
+        }
 
         public static bool IsRandomEventActiveSkill(int skillId)
         {

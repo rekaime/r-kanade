@@ -14,6 +14,7 @@ namespace DyingMessageMod
         public bool EnableTeammateAlert { get; private set; } = true;
         public bool EnableSkillAlert { get; private set; } = true;
         public bool EnableTrapLandAlert { get; private set; } = true;
+        public bool EnableBuffAlert { get; private set; } = true;
 
         [ModConfigDefaults]
         public static void PopulateDefaults(ModConfig config)
@@ -55,6 +56,11 @@ namespace DyingMessageMod
                 "enableTrapLandAlert",
                 true,
                 ConfigDoc.Of("地块"));
+
+            config.SetDefault(
+                "enableBuffAlert",
+                true,
+                ConfigDoc.Of("状态"));
         }
 
         public void LoadFrom(ModConfig config)
@@ -69,6 +75,7 @@ namespace DyingMessageMod
             EnableTeammateAlert = config.GetBool("enableTeammateAlert", true);
             EnableSkillAlert = config.GetBool("enableSkillAlert", true);
             EnableTrapLandAlert = config.GetBool("enableTrapLandAlert", true);
+            EnableBuffAlert = config.GetBool("enableBuffAlert", true);
         }
     }
 }

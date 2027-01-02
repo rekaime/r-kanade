@@ -6,6 +6,7 @@
   "enableTeammateAlert": true,
   "enableSkillAlert": true,
   "enableTrapLandAlert": true,
+  "enableBuffAlert": true,
   "_comments": {
     "enabled": {
       "zh-Hans": "这是一个总开关"
@@ -27,6 +28,9 @@
     },
     "enableTrapLandAlert": {
       "zh-Hans": "地块"
+    },
+    "enableBuffAlert": {
+      "zh-Hans": "状态"
     }
   }
 }

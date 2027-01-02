@@ -20,6 +20,7 @@ function New-EvalOptions {
         [bool]$Mate = $true,
         [bool]$Skill = $true,
         [bool]$TrapLand = $true,
+        [bool]$Buff = $true,
         [bool]$MateMyTurn = $true,
         [bool]$TrapLandMyTurn = $true,
         [bool]$CardUsable = $true
@@ -31,6 +32,7 @@ function New-EvalOptions {
     $opt.EnableTeammateRed = $Mate
     $opt.EnableSkillRed = $Skill
     $opt.EnableTrapLandRed = $TrapLand
+    $opt.EnableBuffAlert = $Buff
     $opt.TeammateRedOnlyOnMyTurn = $MateMyTurn
     $opt.TrapLandRedOnlyOnMyTurn = $TrapLandMyTurn
     $opt.HandCardOnlyWhenUsable = $CardUsable
@@ -70,6 +72,10 @@ function Add-Card($snap, [int]$guid, [int]$cardId, [bool]$isEffect, [bool]$isUsa
 
 function Add-Buff($snap, [int]$buffId, [int]$progress = 1, [int]$delayRound = 0) {
     $snap.SelfBuffs.Add([Activator]::CreateInstance($buffType, @($buffId, $progress, $delayRound)))
+}
+
+function Add-BuffFull($snap, [int]$buffId, [int]$progress = 1, [int]$delayRound = 0, [int]$keepRound = 0, [long]$uid = 0) {
+    $snap.SelfBuffs.Add([Activator]::CreateInstance($buffType, @($buffId, $progress, $delayRound, $keepRound, $uid)))
 }
 
 function Add-Mate($snap, [long]$playerId, [int]$heroId = 102, [bool]$alive = $true) {
@@ -755,3 +761,123 @@ Assert-True ($r30Tie.IsActiveSkillWarning `
     -and ($r30Tie.GetEventChoiceSeverity(0) -eq $sevNone) `
     -and ($r30Tie.GetEventChoiceSeverity(1) -eq $sevLeth) `
     -and ($r30Tie.GetEventChoiceSeverity(2) -eq $sevLeth)) "进阶30：取长补短并列最高血不因单人有盾漏报他人致死，且 0 占位索引与双红选项解析准确"
+
+# =====================================================================
+# v1.2 独立危险 Buff 栏关键边界 31~33
+# =====================================================================
+
+# 边界 31：触发回合门控（金钱炸弹仅 KeepRound==1、KeepRound==0不误挂、改造仅 Progress==1、温焰/赤红之毒生效态即亮、非本机回合全局保持显示、不含下回合初类 Buff）
+$s31Wait = New-Snapshot -Hp 2 -MaxHp 10 -IsMyTurn $false
+Add-BuffFull $s31Wait 3020801 0 0 2 101   # 金钱炸弹剩 2 回合 -> 尚未到引爆回合，不挂载
+Add-BuffFull $s31Wait 3020801 0 0 0 106   # 金钱炸弹 KeepRound=0（已过期/未初始化）-> 严格不挂载
+Add-BuffFull $s31Wait 10009   2 0 99 102  # 改造剩 2 层 -> 尚未到最后 1 层，不挂载
+Add-BuffFull $s31Wait 10490101 1 1 0 103  # 温焰 DelayRound=1 未生效 -> 不挂载
+Add-BuffFull $s31Wait 3000601 0 0 2 104   # 致命病毒（下回合初）-> 本版暂不处理，不挂载
+Add-BuffFull $s31Wait 2001901 0 0 1 105   # 过期便当（下回合初）-> 本版暂不处理，不挂载
+$r31Wait = $evalMethod.Invoke($null, @($s31Wait, $defaultOpt))
+
+$s31Trigger = New-Snapshot -Hp 5 -MaxHp 10 -IsMyTurn $false
+Add-BuffFull $s31Trigger 3020801 0 0 1 201  # 金钱炸弹 KeepRound=1 -> 触发回合（3 伤）
+Add-BuffFull $s31Trigger 10081102 0 0 3 202 # 赤红之毒生效态 -> 触发回合（1 伤）
+$r31Trigger = $evalMethod.Invoke($null, @($s31Trigger, $defaultOpt))
+
+Assert-True ((-not $r31Wait.HasAnyBuffAlerts) `
+    -and ($r31Trigger.DangerBuffAlerts.Count -eq 2) `
+    -and ($r31Trigger.GetBuffSeverity(3020801) -eq $sevWarn) `
+    -and ($r31Trigger.GetBuffSeverity(10081102) -eq $sevWarn)) "进阶31：危险 Buff 栏触发回合门控准确（含 KeepRound==0 防误报），非本机回合全局显示且暂不纳入下回合初类 Buff"
+
+# 边界 32：温焰固定 2 伤(4 层不误报 8 伤) + 同窗口多 Buff 升/降序双模拟最保守合算（防小伤充能气囊掩盖致死）+ 一次性破盾致死 + 持续减伤归0不挂载 + UniqueId 去重
+$s32Warm4Stacks = New-Snapshot -Hp 3 -MaxHp 10
+Add-BuffFull $s32Warm4Stacks 10490101 4 0 0 301 # 实机日志实证：4 层温焰回合末固定 2 伤 < 3 血 -> 亮橙不误报红
+$r32Warm4Stacks = $evalMethod.Invoke($null, @($s32Warm4Stacks, $defaultOpt))
+
+$s32Warm2Hp = New-Snapshot -Hp 2 -MaxHp 10
+Add-BuffFull $s32Warm2Hp 10490101 4 0 0 308     # 2 血吃固定 2 伤 -> 致死亮红
+$r32Warm2Hp = $evalMethod.Invoke($null, @($s32Warm2Hp, $defaultOpt))
+
+$s32ComboLethal = New-Snapshot -Hp 4 -MaxHp 10
+Add-BuffFull $s32ComboLethal 10490101 1 0 0 302 # 温焰(2 伤)
+Add-BuffFull $s32ComboLethal 3020801  0 0 1 303 # 到期金钱炸弹(3 伤) -> 2+3=5 >= 4 叠加致死，双双升红
+$r32ComboLethal = $evalMethod.Invoke($null, @($s32ComboLethal, $defaultOpt))
+
+$s32AirbagOrderTrap = New-Snapshot -Hp 3 -MaxHp 10 -Energy 5
+[void]$s32AirbagOrderTrap.SelfRelicIds.Add(50086) # 5⚡气囊 + 赤红之毒(1) + 金钱炸弹(3)：降序金钱炸弹先炸 3>=3 直接致死，绝不能因升序先充能 5->6 掩盖漏报！
+Add-BuffFull $s32AirbagOrderTrap 10081102 0 0 3 309
+Add-BuffFull $s32AirbagOrderTrap 3020801  0 0 1 310
+$r32AirbagOrderTrap = $evalMethod.Invoke($null, @($s32AirbagOrderTrap, $defaultOpt))
+
+$s32BreakShield = New-Snapshot -Hp 2 -MaxHp 10
+Add-Buff $s32BreakShield 1071102 1 0           # 一次性鼠鼠护盾 -3
+Add-BuffFull $s32BreakShield 10081102 0 0 3 304 # 赤红之毒 1 伤破盾
+Add-BuffFull $s32BreakShield 10490101 1 0 0 305 # 温焰 2 伤直击 2 血致死 -> 双双升红
+$r32BreakShield = $evalMethod.Invoke($null, @($s32BreakShield, $defaultOpt))
+
+$s32SubZero = New-Snapshot -Hp 5 -MaxHp 10
+Add-Buff $s32SubZero 5008202 1 0               # 磨刀石 -1 持续减伤
+Add-BuffFull $s32SubZero 10081102 0 0 3 306    # 赤红之毒 1-1=0 不掉血不破盾 -> 不挂载
+Add-BuffFull $s32SubZero 10490101 1 0 0 307    # 温焰 2-1=1 掉血 -> 仅温焰亮橙
+Add-BuffFull $s32SubZero 10490101 1 0 0 307    # 相同 UniqueId 去重，不重复结算
+$r32SubZero = $evalMethod.Invoke($null, @($s32SubZero, $defaultOpt))
+
+Assert-True (($r32Warm4Stacks.GetBuffSeverity(10490101) -eq $sevWarn) `
+    -and ($r32Warm2Hp.GetBuffSeverity(10490101) -eq $sevLeth) `
+    -and ($r32ComboLethal.GetBuffSeverity(10490101) -eq $sevLeth) `
+    -and ($r32ComboLethal.GetBuffSeverity(3020801) -eq $sevLeth) `
+    -and ($r32AirbagOrderTrap.GetBuffSeverity(3020801) -eq $sevLeth) `
+    -and ($r32AirbagOrderTrap.GetBuffSeverity(10081102) -eq $sevLeth) `
+    -and ($r32BreakShield.GetBuffSeverity(10081102) -eq $sevLeth) `
+    -and ($r32BreakShield.GetBuffSeverity(10490101) -eq $sevLeth) `
+    -and ($r32SubZero.DangerBuffAlerts.Count -eq 1) `
+    -and ($r32SubZero.GetBuffSeverity(10081102) -eq $sevNone) `
+    -and ($r32SubZero.GetBuffSeverity(10490101) -eq $sevWarn)) "进阶32：温焰固定2伤、升降双序合算防充能掩盖致死、一次性破盾致死、减伤归0不挂载与 UniqueId 去重正确"
+
+# 边界 33：改造(10009, Progress=1) 全修正链路与动态当前血量结算（防冻结满血误判双改造/气囊）+ 开关门控
+$s33RemodelDead = New-Snapshot -Hp 5 -MaxHp 10
+Add-BuffFull $s33RemodelDead 10009 1 0 99 401
+$r33RemodelDead = $evalMethod.Invoke($null, @($s33RemodelDead, $defaultOpt))
+
+$s33RemodelSub = New-Snapshot -Hp 5 -MaxHp 10
+Add-Buff $s33RemodelSub 5008202 1 0             # 磨刀石 -1 -> 5-1=4 < 5 存活亮橙
+Add-BuffFull $s33RemodelSub 10009 1 0 99 402
+$r33RemodelSub = $evalMethod.Invoke($null, @($s33RemodelSub, $defaultOpt))
+
+$s33RemodelDoubleSub = New-Snapshot -Hp 5 -MaxHp 10
+Add-Buff $s33RemodelDoubleSub 5008202 1 0       # 双改造(1层) + 磨刀石(-1)：首段 5->1，次段动态当前血量 1-1=0 恒存活 -> 亮橙不误报红
+Add-BuffFull $s33RemodelDoubleSub 10009 1 0 99 406
+Add-BuffFull $s33RemodelDoubleSub 10009 1 0 99 407
+$r33RemodelDoubleSub = $evalMethod.Invoke($null, @($s33RemodelDoubleSub, $defaultOpt))
+
+$s33RemodelWarmAirbag = New-Snapshot -Hp 5 -MaxHp 10 -Energy 6
+[void]$s33RemodelWarmAirbag.SelfRelicIds.Add(50086)
+Add-Buff $s33RemodelWarmAirbag 5008202 1 0      # 磨刀石(-1) + 6⚡气囊 + 温焰(2) + 改造(1层)：升序 5->4 后改造按动态 4-1=3<4 实掉 3 血至 1 -> 改造不可被虚假气囊隐藏，双双亮橙
+Add-BuffFull $s33RemodelWarmAirbag 10490101 1 0 0 408
+Add-BuffFull $s33RemodelWarmAirbag 10009    1 0 99 409
+$r33RemodelWarmAirbag = $evalMethod.Invoke($null, @($s33RemodelWarmAirbag, $defaultOpt))
+
+$s33RemodelAirbag = New-Snapshot -Hp 5 -MaxHp 10 -Energy 6
+[void]$s33RemodelAirbag.SelfRelicIds.Add(50086) # 安全气囊 6⚡，5 >= 5 归 0 -> 不挂载
+Add-BuffFull $s33RemodelAirbag 10009 1 0 99 403
+$r33RemodelAirbag = $evalMethod.Invoke($null, @($s33RemodelAirbag, $defaultOpt))
+
+$s33RemodelLock5 = New-Snapshot -Hp 5 -MaxHp 10 -LockHp $true
+Add-BuffFull $s33RemodelLock5 10009 1 0 99 404  # 5 血锁血掉到 1 血 -> 亮橙
+$r33RemodelLock5 = $evalMethod.Invoke($null, @($s33RemodelLock5, $defaultOpt))
+
+$s33RemodelLock1 = New-Snapshot -Hp 1 -MaxHp 10 -LockHp $true
+Add-BuffFull $s33RemodelLock1 10009 1 0 99 405  # 1 血锁血 0 净掉血 -> 不挂载
+$r33RemodelLock1 = $evalMethod.Invoke($null, @($s33RemodelLock1, $defaultOpt))
+
+$optBuffOff = New-EvalOptions -Buff $false
+$r33BuffOff = $evalMethod.Invoke($null, @($s33RemodelDead, $optBuffOff))
+$r33WarnOnly = $evalMethod.Invoke($null, @($s33RemodelDead, $optWarnOnly))
+
+Assert-True (($r33RemodelDead.GetBuffSeverity(10009) -eq $sevLeth) `
+    -and ($r33RemodelSub.GetBuffSeverity(10009) -eq $sevWarn) `
+    -and ($r33RemodelDoubleSub.GetBuffSeverity(10009) -eq $sevWarn) `
+    -and ($r33RemodelWarmAirbag.GetBuffSeverity(10009) -eq $sevWarn) `
+    -and ($r33RemodelWarmAirbag.GetBuffSeverity(10490101) -eq $sevWarn) `
+    -and (-not $r33RemodelAirbag.HasAnyBuffAlerts) `
+    -and ($r33RemodelLock5.GetBuffSeverity(10009) -eq $sevWarn) `
+    -and (-not $r33RemodelLock1.HasAnyBuffAlerts) `
+    -and (-not $r33BuffOff.HasAnyBuffAlerts) `
+    -and ($r33WarnOnly.GetBuffSeverity(10009) -eq $sevWarn)) "进阶33：改造(10009)动态当前血量结算、全承伤修正链路及 enableBuffAlert/双总开关门控准确"

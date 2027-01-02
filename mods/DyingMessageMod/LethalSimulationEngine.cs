@@ -11,12 +11,21 @@ namespace DyingMessageMod
         public readonly int BuffId;
         public readonly int Progress;
         public readonly int DelayRound;
+        public readonly int KeepRound;
+        public readonly long UniqueId;
 
         public BuffInstanceSnapshot(int buffId, int progress, int delayRound = 0)
+            : this(buffId, progress, delayRound, 0, 0L)
+        {
+        }
+
+        public BuffInstanceSnapshot(int buffId, int progress, int delayRound, int keepRound, long uniqueId)
         {
             BuffId = buffId;
             Progress = progress;
             DelayRound = delayRound;
+            KeepRound = keepRound;
+            UniqueId = uniqueId;
         }
     }
 
@@ -143,12 +152,19 @@ namespace DyingMessageMod
         public int BaseDamage;
         public DamageChannel Channel;
         public HazardTiming Timing;
+        public bool DamageEqualsCurrentHp;
 
         public DamageEvent(int baseDamage, DamageChannel channel, HazardTiming timing)
+            : this(baseDamage, channel, timing, false)
+        {
+        }
+
+        public DamageEvent(int baseDamage, DamageChannel channel, HazardTiming timing, bool damageEqualsCurrentHp)
         {
             BaseDamage = baseDamage;
             Channel = channel;
             Timing = timing;
+            DamageEqualsCurrentHp = damageEqualsCurrentHp;
         }
     }
 
@@ -183,6 +199,21 @@ namespace DyingMessageMod
     }
 
     /// <summary>
+    /// 独立危险状态栏单个待展示 Buff 的预警结果（按红优先、同级按规则注册顺序排列）。
+    /// </summary>
+    public struct DangerBuffAlert
+    {
+        public int BuffId;
+        public AlertSeverity Severity;
+
+        public DangerBuffAlert(int buffId, AlertSeverity severity)
+        {
+            BuffId = buffId;
+            Severity = severity;
+        }
+    }
+
+    /// <summary>
     /// 局内全触发源评估结果（红/橙两集合严格互斥，红色优先，不生成 UI 文本）。
     /// </summary>
     public sealed class LethalEvaluationResult
@@ -194,6 +225,7 @@ namespace DyingMessageMod
         public readonly HashSet<int> LethalLandIds = new HashSet<int>();
         public readonly HashSet<int> WarningLandIds = new HashSet<int>();
         public readonly Dictionary<int, AlertSeverity> EventChoiceIndexSeverities = new Dictionary<int, AlertSeverity>();
+        public readonly List<DangerBuffAlert> DangerBuffAlerts = new List<DangerBuffAlert>();
         public bool IsActiveSkillLethal;
         public bool IsActiveSkillWarning;
 
@@ -206,6 +238,17 @@ namespace DyingMessageMod
         public bool HasAnyTeammateAlerts => LethalTeammateIds.Count > 0 || WarningTeammateIds.Count > 0;
         public bool HasAnyLandAlerts => LethalLandIds.Count > 0 || WarningLandIds.Count > 0;
         public bool HasAnyEventChoiceAlerts => EventChoiceIndexSeverities.Count > 0;
+        public bool HasAnyBuffAlerts => DangerBuffAlerts.Count > 0;
+
+        public AlertSeverity GetBuffSeverity(int buffId)
+        {
+            for (int i = 0; i < DangerBuffAlerts.Count; i++)
+            {
+                if (DangerBuffAlerts[i].BuffId == buffId)
+                    return DangerBuffAlerts[i].Severity;
+            }
+            return AlertSeverity.None;
+        }
 
         public AlertSeverity GetEventChoiceSeverity(int index)
         {
@@ -313,6 +356,7 @@ namespace DyingMessageMod
             LethalLandIds.Clear();
             WarningLandIds.Clear();
             EventChoiceIndexSeverities.Clear();
+            DangerBuffAlerts.Clear();
             IsActiveSkillLethal = false;
             IsActiveSkillWarning = false;
         }
@@ -329,6 +373,7 @@ namespace DyingMessageMod
         public bool EnableTeammateRed;
         public bool EnableSkillRed;
         public bool EnableTrapLandRed;
+        public bool EnableBuffAlert;
         public bool TeammateRedOnlyOnMyTurn;
         public bool TrapLandRedOnlyOnMyTurn;
         public bool HandCardOnlyWhenUsable;
@@ -343,6 +388,7 @@ namespace DyingMessageMod
                 EnableTeammateRed = true,
                 EnableSkillRed = true,
                 EnableTrapLandRed = true,
+                EnableBuffAlert = true,
                 TeammateRedOnlyOnMyTurn = true,
                 TrapLandRedOnlyOnMyTurn = true,
                 HandCardOnlyWhenUsable = true,
@@ -384,7 +430,8 @@ namespace DyingMessageMod
                 LethalRuleRegistry.DefaultHazardRules,
                 LethalRuleRegistry.DefaultModifierRules,
                 LethalRuleRegistry.DefaultLandHazardRules,
-                LethalRuleRegistry.DefaultGlobalEventRules);
+                LethalRuleRegistry.DefaultGlobalEventRules,
+                LethalRuleRegistry.DefaultTurnEndBuffRules);
         }
 
         public static LethalEvaluationResult Evaluate(
@@ -399,7 +446,8 @@ namespace DyingMessageMod
                 hazardRules,
                 modifierRules,
                 LethalRuleRegistry.DefaultLandHazardRules,
-                LethalRuleRegistry.DefaultGlobalEventRules);
+                LethalRuleRegistry.DefaultGlobalEventRules,
+                LethalRuleRegistry.DefaultTurnEndBuffRules);
         }
 
         public static LethalEvaluationResult Evaluate(
@@ -415,7 +463,8 @@ namespace DyingMessageMod
                 hazardRules,
                 modifierRules,
                 landHazardRules,
-                LethalRuleRegistry.DefaultGlobalEventRules);
+                LethalRuleRegistry.DefaultGlobalEventRules,
+                LethalRuleRegistry.DefaultTurnEndBuffRules);
         }
 
         public static LethalEvaluationResult Evaluate(
@@ -425,6 +474,25 @@ namespace DyingMessageMod
             IReadOnlyList<DamageModifierRule> modifierRules,
             IReadOnlyList<LandHazardRule> landHazardRules,
             IReadOnlyList<GlobalEventHazardRule> globalEventRules)
+        {
+            return Evaluate(
+                snapshot,
+                options,
+                hazardRules,
+                modifierRules,
+                landHazardRules,
+                globalEventRules,
+                LethalRuleRegistry.DefaultTurnEndBuffRules);
+        }
+
+        public static LethalEvaluationResult Evaluate(
+            MatchRiskSnapshot snapshot,
+            EvaluationOptions options,
+            IReadOnlyList<HazardRule> hazardRules,
+            IReadOnlyList<DamageModifierRule> modifierRules,
+            IReadOnlyList<LandHazardRule> landHazardRules,
+            IReadOnlyList<GlobalEventHazardRule> globalEventRules,
+            IReadOnlyList<TurnEndBuffHazardRule> turnEndBuffRules)
         {
             LethalEvaluationResult result = new LethalEvaluationResult();
             if (snapshot == null || snapshot.SelfHp <= 0)
@@ -655,7 +723,439 @@ namespace DyingMessageMod
                 }
             }
 
+            // 5) 评估本机独立危险状态栏（全对局保持显示，仅在触发回合挂载本回合末/到期爆发型出伤 Buff）
+            if ((!selfHasPreventDeath || options.EnableDamageWarning) &&
+                options.EnableBuffAlert &&
+                snapshot.SelfBuffs.Count > 0 &&
+                turnEndBuffRules != null &&
+                turnEndBuffRules.Count > 0)
+            {
+                EvaluateDangerBuffs(snapshot, options, activeModifiers, onHitCtx, turnEndBuffRules, result);
+            }
+
             return result;
+        }
+
+        private sealed class TriggeredBuffGroup
+        {
+            public int BuffId;
+            public int RuleOrder;
+            public readonly List<DamageEvent> Events = new List<DamageEvent>(2);
+            public SurvivalSimulationOutcome IndividualOutcome;
+            public bool DealtDamageInCombined;
+            public bool BrokeShieldInCombined;
+            public bool BrokeAirbagInCombined;
+        }
+
+        private struct TaggedBuffDamageEvent
+        {
+            public int GroupIndex;
+            public DamageEvent Event;
+        }
+
+        private static void EvaluateDangerBuffs(
+            MatchRiskSnapshot snapshot,
+            EvaluationOptions options,
+            List<ActiveModifierInstance> activeModifiers,
+            OnHitDerivedContext onHitCtx,
+            IReadOnlyList<TurnEndBuffHazardRule> turnEndBuffRules,
+            LethalEvaluationResult result)
+        {
+            // 按规则顺序建立已触发的 Buff 分组（相同 BuffId 合并为单格显示；相同 UniqueId 去重）
+            List<TriggeredBuffGroup> groups = null;
+            HashSet<long> seenUniqueIds = null;
+
+            for (int rIdx = 0; rIdx < turnEndBuffRules.Count; rIdx++)
+            {
+                TurnEndBuffHazardRule rule = turnEndBuffRules[rIdx];
+                if (rule == null || rule.BuffId <= 0)
+                    continue;
+
+                int totalStacks = 0;
+                int matchedCount = 0;
+
+                for (int bIdx = 0; bIdx < snapshot.SelfBuffs.Count; bIdx++)
+                {
+                    BuffInstanceSnapshot b = snapshot.SelfBuffs[bIdx];
+                    if (b == null || b.BuffId != rule.BuffId || b.DelayRound > 0)
+                        continue;
+
+                    if (b.UniqueId != 0L)
+                    {
+                        if (seenUniqueIds == null)
+                            seenUniqueIds = new HashSet<long>();
+                        if (!seenUniqueIds.Add(b.UniqueId))
+                            continue;
+                    }
+
+                    if (!IsBuffOnTriggerTurn(b.Progress, b.KeepRound, rule.TriggerMode))
+                        continue;
+
+                    matchedCount++;
+                    if (rule.ScaleByStack)
+                    {
+                        if (b.Progress > 0)
+                            totalStacks += b.Progress;
+                        else if (rule.CountZeroProgressAsOne)
+                            totalStacks += 1;
+                    }
+                }
+
+                if (matchedCount == 0)
+                    continue;
+
+                TriggeredBuffGroup grp = new TriggeredBuffGroup
+                {
+                    BuffId = rule.BuffId,
+                    RuleOrder = rIdx,
+                };
+
+                if (rule.DamageEqualsCurrentHp)
+                {
+                    for (int k = 0; k < matchedCount; k++)
+                    {
+                        // 动态按结算当下 hp 取值，不冻结初始 SelfHp（防止前段掉血或双改造产生虚假气囊/误报致死）
+                        grp.Events.Add(new DamageEvent(snapshot.SelfHp, rule.Channel, HazardTiming.OnAction, damageEqualsCurrentHp: true));
+                    }
+                }
+                else if (rule.ScaleByStack)
+                {
+                    int raw = rule.BaseDamage * totalStacks;
+                    if (raw > 0)
+                    {
+                        grp.Events.Add(new DamageEvent(raw, rule.Channel, HazardTiming.OnAction));
+                    }
+                }
+                else if (rule.BaseDamage > 0)
+                {
+                    for (int k = 0; k < matchedCount; k++)
+                    {
+                        grp.Events.Add(new DamageEvent(rule.BaseDamage, rule.Channel, HazardTiming.OnAction));
+                    }
+                }
+
+                if (grp.Events.Count == 0)
+                    continue;
+
+                if (groups == null)
+                    groups = new List<TriggeredBuffGroup>(4);
+                groups.Add(grp);
+            }
+
+            if (groups == null || groups.Count == 0)
+                return;
+
+            // 先逐个单独结算，并组装同窗口合算事件序列
+            List<TaggedBuffDamageEvent> ascEvents = new List<TaggedBuffDamageEvent>(groups.Count * 2);
+            for (int g = 0; g < groups.Count; g++)
+            {
+                TriggeredBuffGroup grp = groups[g];
+                grp.IndividualOutcome = SimulateDamageSequence(
+                    snapshot.SelfHp,
+                    snapshot.SelfIsLockHp,
+                    snapshot.SelfEnergyNum,
+                    activeModifiers,
+                    grp.Events,
+                    onHitCtx);
+
+                for (int e = 0; e < grp.Events.Count; e++)
+                {
+                    ascEvents.Add(new TaggedBuffDamageEvent
+                    {
+                        GroupIndex = g,
+                        Event = grp.Events[e],
+                    });
+                }
+            }
+
+            for (int i = 1; i < ascEvents.Count; i++)
+            {
+                TaggedBuffDamageEvent key = ascEvents[i];
+                int j = i - 1;
+                while (j >= 0 && ascEvents[j].Event.BaseDamage > key.Event.BaseDamage)
+                {
+                    ascEvents[j + 1] = ascEvents[j];
+                    j--;
+                }
+                ascEvents[j + 1] = key;
+            }
+
+            // 同时模拟升序（小伤先破一次性盾）与降序（大伤先落，避免小伤提前充能安全气囊/触发小蛇减伤掩盖致死）取最保守结果
+            SurvivalSimulationOutcome ascOutcome = SimulateCombinedBuffEvents(
+                snapshot.SelfHp,
+                snapshot.SelfIsLockHp,
+                snapshot.SelfEnergyNum,
+                activeModifiers,
+                ascEvents,
+                groups,
+                onHitCtx);
+
+            bool anyCombinedLethal = ascOutcome.IsLethal;
+            int maxCombinedNetDamage = snapshot.SelfHp - ascOutcome.RemainingHp;
+
+            if (ascEvents.Count > 1)
+            {
+                List<TaggedBuffDamageEvent> descEvents = new List<TaggedBuffDamageEvent>(ascEvents.Count);
+                for (int i = ascEvents.Count - 1; i >= 0; i--)
+                {
+                    descEvents.Add(ascEvents[i]);
+                }
+
+                SurvivalSimulationOutcome descOutcome = SimulateCombinedBuffEvents(
+                    snapshot.SelfHp,
+                    snapshot.SelfIsLockHp,
+                    snapshot.SelfEnergyNum,
+                    activeModifiers,
+                    descEvents,
+                    groups,
+                    onHitCtx);
+
+                if (descOutcome.IsLethal)
+                {
+                    anyCombinedLethal = true;
+                }
+                int descNetDamage = snapshot.SelfHp - descOutcome.RemainingHp;
+                if (descNetDamage > maxCombinedNetDamage)
+                {
+                    maxCombinedNetDamage = descNetDamage;
+                }
+            }
+
+            List<DangerBuffAlert> lethalList = null;
+            List<DangerBuffAlert> warningList = null;
+
+            for (int g = 0; g < groups.Count; g++)
+            {
+                TriggeredBuffGroup grp = groups[g];
+                int indNetDamage = snapshot.SelfHp - grp.IndividualOutcome.RemainingHp;
+
+                AlertSeverity sev = AlertSeverity.None;
+                if (anyCombinedLethal || grp.IndividualOutcome.IsLethal)
+                {
+                    bool participates = grp.DealtDamageInCombined ||
+                                        grp.BrokeShieldInCombined ||
+                                        grp.BrokeAirbagInCombined ||
+                                        grp.IndividualOutcome.IsLethal ||
+                                        indNetDamage > 0;
+                    if (participates)
+                    {
+                        sev = options.EnableLethalRed
+                            ? AlertSeverity.Lethal
+                            : (options.EnableDamageWarning ? AlertSeverity.Warning : AlertSeverity.None);
+                    }
+                }
+                else if (maxCombinedNetDamage > 0 && options.EnableDamageWarning)
+                {
+                    if (grp.DealtDamageInCombined || grp.BrokeShieldInCombined || indNetDamage > 0)
+                    {
+                        sev = AlertSeverity.Warning;
+                    }
+                }
+
+                if (sev == AlertSeverity.Lethal)
+                {
+                    if (lethalList == null) lethalList = new List<DangerBuffAlert>(4);
+                    lethalList.Add(new DangerBuffAlert(grp.BuffId, AlertSeverity.Lethal));
+                }
+                else if (sev == AlertSeverity.Warning)
+                {
+                    if (warningList == null) warningList = new List<DangerBuffAlert>(4);
+                    warningList.Add(new DangerBuffAlert(grp.BuffId, AlertSeverity.Warning));
+                }
+            }
+
+            // 红色（致死）排左，橙色（扣血）排右，同级维持规则注册顺序
+            if (lethalList != null)
+            {
+                for (int i = 0; i < lethalList.Count; i++)
+                    result.DangerBuffAlerts.Add(lethalList[i]);
+            }
+            if (warningList != null)
+            {
+                for (int i = 0; i < warningList.Count; i++)
+                    result.DangerBuffAlerts.Add(warningList[i]);
+            }
+        }
+
+        internal static bool IsBuffOnTriggerTurn(int progress, int keepRound, BuffTriggerMode mode)
+        {
+            switch (mode)
+            {
+                case BuffTriggerMode.EveryTurnEnd:
+                    return true;
+                case BuffTriggerMode.OnFinalKeepRound:
+                    // 宿主 KeepRound == 0 表示永久或已过期关闭，严格仅 KeepRound == 1 为引爆最后一回合
+                    return keepRound == 1;
+                case BuffTriggerMode.OnFinalProgressStack:
+                    return progress == 1;
+                default:
+                    return false;
+            }
+        }
+
+        private static SurvivalSimulationOutcome SimulateCombinedBuffEvents(
+            int startHp,
+            bool isLockHp,
+            int startEnergy,
+            IReadOnlyList<ActiveModifierInstance> sourceModifiers,
+            List<TaggedBuffDamageEvent> taggedEvents,
+            List<TriggeredBuffGroup> groups,
+            OnHitDerivedContext onHitCtx)
+        {
+            if (startHp <= 0 || taggedEvents == null || taggedEvents.Count == 0)
+                return new SurvivalSimulationOutcome(false, startHp, 0);
+
+            int modCount = sourceModifiers != null ? sourceModifiers.Count : 0;
+            ActiveModifierInstance[] mods = modCount > 0 ? new ActiveModifierInstance[modCount] : Array.Empty<ActiveModifierInstance>();
+            bool preventDeath = isLockHp;
+            for (int i = 0; i < modCount; i++)
+            {
+                mods[i] = sourceModifiers[i];
+                if (mods[i].Op == DamageModifierOp.PreventDeath)
+                {
+                    preventDeath = true;
+                }
+            }
+
+            int hp = startHp;
+            int energy = Math.Max(0, startEnergy);
+            int totalDamage = 0;
+            int derivedSubBonus = 0;
+            bool whetstoneTriggered = onHitCtx.WhetstoneAlreadyActive;
+
+            for (int e = 0; e < taggedEvents.Count; e++)
+            {
+                TaggedBuffDamageEvent tagged = taggedEvents[e];
+                DamageEvent ev = tagged.Event;
+                int baseDamage = ev.DamageEqualsCurrentHp ? hp : ev.BaseDamage;
+                if (baseDamage <= 0)
+                    continue;
+
+                TriggeredBuffGroup grp = groups[tagged.GroupIndex];
+                bool immune = false;
+                int addTotal = 0;
+                int subTotal = 0;
+                int minFloor = 0;
+                int maxCap = int.MaxValue;
+                int airbagIndex = -1;
+
+                for (int m = 0; m < mods.Length; m++)
+                {
+                    if (mods[m].Consumed)
+                        continue;
+                    if (!LethalRuleRegistry.ChannelMatches(mods[m].Channels, ev.Channel))
+                        continue;
+
+                    switch (mods[m].Op)
+                    {
+                        case DamageModifierOp.Immune:
+                            immune = true;
+                            break;
+                        case DamageModifierOp.Add:
+                            addTotal += mods[m].Value;
+                            break;
+                        case DamageModifierOp.Sub:
+                            subTotal += mods[m].Value;
+                            if (mods[m].MinDamageAfterSub > minFloor)
+                                minFloor = mods[m].MinDamageAfterSub;
+                            break;
+                        case DamageModifierOp.CapMax:
+                            if (mods[m].Value < maxCap)
+                                maxCap = mods[m].Value;
+                            break;
+                        case DamageModifierOp.AirbagExceedHpZero:
+                            if (airbagIndex < 0)
+                                airbagIndex = m;
+                            break;
+                    }
+                }
+
+                if (immune)
+                    continue;
+
+                if (derivedSubBonus > 0 && LethalRuleRegistry.ChannelMatches(DamageChannelMask.DirectAndTrap, ev.Channel))
+                {
+                    subTotal += derivedSubBonus;
+                }
+
+                for (int m = 0; m < mods.Length; m++)
+                {
+                    if (mods[m].Consumed || !mods[m].ConsumeOnHit)
+                        continue;
+                    if (!LethalRuleRegistry.ChannelMatches(mods[m].Channels, ev.Channel))
+                        continue;
+                    if (mods[m].Op == DamageModifierOp.Add || mods[m].Op == DamageModifierOp.Sub)
+                    {
+                        mods[m].Consumed = true;
+                        if (mods[m].Op == DamageModifierOp.Sub)
+                        {
+                            grp.BrokeShieldInCombined = true;
+                        }
+                    }
+                }
+
+                int dmg = baseDamage + addTotal - subTotal;
+                if (subTotal > 0 && dmg < minFloor)
+                    dmg = minFloor;
+                if (dmg < 0)
+                    dmg = 0;
+                if (dmg > maxCap)
+                    dmg = maxCap;
+
+                if (airbagIndex >= 0 && dmg >= hp)
+                {
+                    int cost = mods[airbagIndex].Value;
+                    if (energy >= cost)
+                    {
+                        energy -= cost;
+                        dmg = 0;
+                        grp.BrokeAirbagInCombined = true;
+                    }
+                }
+
+                if (dmg > 0)
+                {
+                    grp.DealtDamageInCombined = true;
+                }
+
+                totalDamage += dmg;
+                hp -= dmg;
+
+                if (hp <= 0)
+                {
+                    if (preventDeath)
+                    {
+                        hp = 1;
+                    }
+                    else
+                    {
+                        return new SurvivalSimulationOutcome(true, hp, totalDamage);
+                    }
+                }
+
+                if (dmg > 0)
+                {
+                    if (airbagIndex >= 0)
+                    {
+                        energy = Math.Min(15, energy + 1);
+                    }
+                    if (onHitCtx.HasSnakeDollRelic)
+                    {
+                        derivedSubBonus += 2;
+                    }
+                    if (onHitCtx.HasSwampKingPassive)
+                    {
+                        derivedSubBonus += 1;
+                    }
+                    if (onHitCtx.HasWhetstoneRelic && !whetstoneTriggered && onHitCtx.MaxHp > 0 && hp * 2 <= onHitCtx.MaxHp)
+                    {
+                        whetstoneTriggered = true;
+                        derivedSubBonus += 1;
+                    }
+                }
+            }
+
+            return new SurvivalSimulationOutcome(false, hp, totalDamage);
         }
 
         private static AlertSeverity ResolveSeverity(
@@ -916,7 +1416,8 @@ namespace DyingMessageMod
             for (int e = 0; e < events.Count; e++)
             {
                 DamageEvent ev = events[e];
-                if (ev.BaseDamage <= 0)
+                int baseDamage = ev.DamageEqualsCurrentHp ? hp : ev.BaseDamage;
+                if (baseDamage <= 0)
                     continue;
 
                 bool immune = false;
@@ -989,7 +1490,7 @@ namespace DyingMessageMod
                     }
                 }
 
-                int dmg = ev.BaseDamage + addTotal - subTotal;
+                int dmg = baseDamage + addTotal - subTotal;
                 if (subTotal > 0 && dmg < minFloor)
                 {
                     dmg = minFloor;

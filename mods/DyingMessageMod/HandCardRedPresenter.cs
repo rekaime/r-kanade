@@ -694,6 +694,11 @@ namespace DyingMessageMod
             entry.Overlay.Dispose();
         }
 
+        internal NTexture GetOrEnsureSharedGlowTexture(AlertSeverity severity)
+        {
+            return EnsureSharedGlowTexture(severity);
+        }
+
         private NTexture EnsureSharedGlowTexture(AlertSeverity severity)
         {
             bool isWarning = severity == AlertSeverity.Warning;
