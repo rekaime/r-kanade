@@ -31,7 +31,7 @@ namespace PveSelectEnhanceMod
     }
 
     /// <summary>
-    /// PVE 对局选择增强 v1.2.1（选框行动序排列 + 顶部怪物种类筛选条 + 棋盘直点选怪与原版同款轮廓高亮 + 同格怪物按挑战序排列）：
+    /// PVE 对局选择增强 v1.2.2（选框行动序排列 + 顶部怪物种类筛选条 + 棋盘直点选怪与原版同款轮廓高亮 + 同格怪物按挑战序排列）：
     /// 1) 候选目标 >= 2 且包含怪物时，默认展示全部目标并按怪物真实行动顺序 (ActionWeight 升序, 入场序升序) 排列，非怪物槽位保持原位；
     /// 2) 选框上方同排展示 [返回 | 地图所有存活怪物种类按行动序]，候选内没有的种类置灰变暗禁用，筛选态下其他可选种类变暗并支持 hover 橙色高亮与点击直接切换，点「返回」或再次点当前种类恢复全部；
     /// 3) 棋盘直点选怪复用 CharacterOutlineController 与 "Character" 射线；筛选态下棋盘点选另一类怪或非怪物目标时自动切回全部并定位该目标；
@@ -95,7 +95,7 @@ namespace PveSelectEnhanceMod
             typeof(GObject).GetMethod("CheckGearController", PrivateInstance);
 
         public override string Name => "PVE 对局选择增强";
-        public override string Version => "1.2.1";
+        public override string Version => "1.2.2";
         public override string Author => "rekaime";
         public override string Description =>
             "突击门、ex 技能、效果牌等可能触发怪物选框的场景，可以直接点选地图怪物，同一格怪物按挑战顺序排序（园林偶现怪海找不到怪物于是做了这个 mod）";

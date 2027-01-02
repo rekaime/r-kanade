@@ -7,7 +7,7 @@ namespace PveSelectEnhanceMod
     /// 棋盘候选/地图怪物的视觉状态（零 Unity 依赖，便于纯逻辑回归测试）：
     /// - Eligible：合法可选但未悬停/未选中，不常驻 3D 描边与 2D 浮标（彻底消除怪海 O(N) 离屏 RT 开销）；
     /// - Selected / Hovered / HoveredSelected：开启原版 3D 轮廓描边与 2D 浮标；
-    /// - UnavailableHovered：不在选框内的存活地图怪悬停态，仅显示暗淡低透明橙色 3D 轮廓（无 2D 浮标）。
+    /// - UnavailableHovered：不在选框内的存活地图怪悬停态，仅显示哑光冷灰 3D 轮廓（无 2D 浮标）。
     /// </summary>
     internal enum BoardTargetVisualState
     {

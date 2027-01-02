@@ -20,7 +20,7 @@ namespace PveSelectEnhanceMod
     /// 棋盘直点选怪子模块（路线 B：Hover/已选原生轮廓描边 CharacterOutlineController + 惰性旁路 FairyGUI 名称浮标）：
     /// - 普通待选态（Eligible）不常驻 3D 轮廓与 2D 浮标，将怪海同时活跃轮廓硬封顶在 O(1)（Hover 1 只 + 已选 1~3 只）；
     /// - 鼠标 Hover 可选候选怪切为原版同款 HDR 橙色轮廓高亮 + 顶部名称浮标，已选态切换为翠绿轮廓 + ✓ 浮标（带相机视口外滞回裁剪）；
-    /// - 鼠标 Hover 不在选框内的存活地图怪时，仅按需经 3D 射线单槽显示暗淡低透明橙色轮廓（不弹浮标、零额外每帧投影），点击不触发操作；
+    /// - 鼠标 Hover 不在选框内的存活地图怪时，仅按需经 3D 射线单槽显示哑光冷灰轮廓（不弹浮标、零额外每帧投影），点击不触发操作；
     /// - 静帧 8 角点投影节流 + 2D 浮标惰性创建，大幅削减怪海 CPU 投影与开窗 FairyGUI 分配；
     /// - 缺少 CharacterOutlineController 或材质加载异常的目标自动降级为旁路 FairyGUI 圆角框，不修改怪物 Prefab 或原生材质；
     /// - 严格追踪轮廓所有权、在途异步加载去重与版本戳：开启原生标记光标、离场、失焦、多指/系统手势中断、热重载关闭或卸载时即时精确还原，绝不残留轮廓或污染原生高亮。
@@ -42,9 +42,9 @@ namespace PveSelectEnhanceMod
         private const int MaxNonCandidateOutlineSlots = 64;
         private const int UnityTouchPhaseCanceled = 4;
 
-        // 3D 轮廓描边配色（Hover 橙色与游戏原生 CharacterAnimator.set_Marked 完全一致；不可选暗橙同时压低 RGB 避开 Bloom 并降低 Alpha）
+        // 3D 轮廓描边配色（Hover 橙色与游戏原生 CharacterAnimator.set_Marked 完全一致；不可选哑光冷灰蓝高不透明无 Bloom，与暖色地板拉开冷暖反差）
         private static readonly Color OutlineHoverOrangeColor = new Color(1.741101f, 0.6051623f, 0.0f, 1.0f);
-        private static readonly Color OutlineUnavailableDimOrangeColor = new Color(0.55f, 0.24f, 0.06f, 0.42f);
+        private static readonly Color OutlineUnavailableMatteGreyColor = new Color(0.62f, 0.70f, 0.82f, 0.95f);
         private static readonly Color OutlineSelectedGreenColor = new Color(0.20f, 1.45f, 0.65f, 1.0f);
 
         // 2D 名称浮标与兜底圆角框配色
@@ -1706,7 +1706,7 @@ namespace PveSelectEnhanceMod
                 case BoardTargetVisualState.Selected:
                     return OutlineSelectedGreenColor;
                 case BoardTargetVisualState.UnavailableHovered:
-                    return OutlineUnavailableDimOrangeColor;
+                    return OutlineUnavailableMatteGreyColor;
                 default:
                     return OutlineHoverOrangeColor;
             }
