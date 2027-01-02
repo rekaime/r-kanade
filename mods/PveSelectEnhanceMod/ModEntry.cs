@@ -209,7 +209,11 @@ namespace PveSelectEnhanceMod
             }
             _updateErrorLogged = false;
             _hadRollback = false;
-            _boardSelector = new BoardClickSelector(Log, OnBoardCandidateClicked, () => ReadSelectedPlayerIds(_activeWindow));
+            _boardSelector = new BoardClickSelector(
+                Log,
+                OnBoardCandidateClicked,
+                () => ReadSelectedPlayerIds(_activeWindow),
+                IsAliveMapMonsterForBoardHover);
             _tileOrderController = new MonsterTileOrderController(Log);
 
             Context?.RegisterCleanup(CleanupRegistrations);
@@ -2530,6 +2534,39 @@ namespace PveSelectEnhanceMod
                 return false;
 
             return true;
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static bool IsAliveMapMonsterForBoardHover(Core.Unit.Character ch)
+        {
+            if (ch == null || ch.player == null || ch.player.Id <= 0 || ch.player.characterType != CharacterType.Monster)
+                return false;
+
+            BattleLogic battle = TryGetBattleLogic();
+            if (battle == null || battle.PlayerDatas == null)
+                return false;
+
+            long targetId = ch.player.Id;
+            List<BattlePlayerData> all = battle.PlayerDatas;
+            for (int i = 0; i < all.Count; i++)
+            {
+                BattlePlayerData pd = all[i];
+                if (pd == null || pd.player == null || pd.player.Id != targetId)
+                    continue;
+
+                if (pd.characterType != CharacterType.Monster)
+                    return false;
+
+                if (pd.Property == null || pd.Property.HP == null || pd.Property.HP.Value <= 0)
+                    return false;
+
+                if (!ReferenceEquals(pd.CharacterInst, ch))
+                    return false;
+
+                return IsCharacterAliveAndVisibleSafe(ch);
+            }
+
+            return false;
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]

@@ -4,7 +4,10 @@ using System.Collections.Generic;
 namespace PveSelectEnhanceMod
 {
     /// <summary>
-    /// 棋盘候选怪物的视觉状态（零 Unity 依赖，便于纯逻辑回归测试）。
+    /// 棋盘候选/地图怪物的视觉状态（零 Unity 依赖，便于纯逻辑回归测试）：
+    /// - Eligible：合法可选但未悬停/未选中，不常驻 3D 描边与 2D 浮标（彻底消除怪海 O(N) 离屏 RT 开销）；
+    /// - Selected / Hovered / HoveredSelected：开启原版 3D 轮廓描边与 2D 浮标；
+    /// - UnavailableHovered：不在选框内的存活地图怪悬停态，仅显示暗淡低透明橙色 3D 轮廓（无 2D 浮标）。
     /// </summary>
     internal enum BoardTargetVisualState
     {
@@ -12,7 +15,8 @@ namespace PveSelectEnhanceMod
         Eligible = 1,
         Selected = 2,
         Hovered = 3,
-        HoveredSelected = 4
+        HoveredSelected = 4,
+        UnavailableHovered = 5
     }
 
     /// <summary>
@@ -90,6 +94,32 @@ namespace PveSelectEnhanceMod
             return isSelected ? BoardTargetVisualState.Selected : BoardTargetVisualState.Eligible;
         }
 
+        public static bool ShouldShowOutlineForState(BoardTargetVisualState state)
+        {
+            return state == BoardTargetVisualState.Selected
+                || state == BoardTargetVisualState.Hovered
+                || state == BoardTargetVisualState.HoveredSelected
+                || state == BoardTargetVisualState.UnavailableHovered;
+        }
+
+        /// <summary>
+        /// 在首次异步材质加载在途期间，若目标重新变为需要展示（如 A→B→A 划回）或目标视觉态变化，
+        /// 需即时恢复所有权并推进版本戳，避免在途回调落地误清刚就绪的轮廓导致闪烁重建。
+        /// </summary>
+        public static bool ShouldUpdateInFlightIntent(
+            bool loadInFlight,
+            bool shouldShow,
+            bool nativeMarked,
+            bool modOwnsOutline,
+            BoardTargetVisualState currentDesiredState,
+            BoardTargetVisualState desiredState)
+        {
+            if (!loadInFlight || !shouldShow || nativeMarked || !ShouldShowOutlineForState(desiredState))
+                return false;
+
+            return !modOwnsOutline || currentDesiredState != desiredState;
+        }
+
         public static OutlineSyncAction DecideSyncAction(
             bool shouldShow,
             bool nativeMarked,
@@ -101,7 +131,7 @@ namespace PveSelectEnhanceMod
             if (nativeMarked)
                 return modOwnsOutline ? OutlineSyncAction.ReleaseOwnershipOnly : OutlineSyncAction.None;
 
-            if (!shouldShow || desiredState == BoardTargetVisualState.None)
+            if (!shouldShow || !ShouldShowOutlineForState(desiredState))
                 return modOwnsOutline ? OutlineSyncAction.ClearOutline : OutlineSyncAction.None;
 
             if (loadInFlight)
@@ -129,7 +159,7 @@ namespace PveSelectEnhanceMod
             if (expectedSessionVersion != currentSessionVersion
                 || !sessionActiveVisible
                 || !modOwnsOutline
-                || desiredState == BoardTargetVisualState.None)
+                || !ShouldShowOutlineForState(desiredState))
             {
                 return OutlineSyncAction.ClearOutline;
             }
@@ -203,10 +233,111 @@ namespace PveSelectEnhanceMod
 
         public const float DesktopClickDragPixels = 8f;
         public const float TouchClickDragPixels = 20f;
+        public const float OutlineViewportEnterMargin = 90f;
+        public const float OutlineViewportExitMargin = 220f;
+        public const int OutlineOffscreenGraceFrames = 10;
 
         public static float ResolveClickDragThreshold(bool isTouchScreen)
         {
             return isTouchScreen ? TouchClickDragPixels : DesktopClickDragPixels;
+        }
+
+        public static bool IsRectInsideMargin(
+            float minX,
+            float minY,
+            float maxX,
+            float maxY,
+            float rootWidth,
+            float rootHeight,
+            float margin)
+        {
+            if (rootWidth <= 1f || rootHeight <= 1f)
+                return false;
+
+            if (float.IsNaN(minX) || float.IsNaN(minY) || float.IsNaN(maxX) || float.IsNaN(maxY) || float.IsNaN(margin))
+                return false;
+
+            if (margin < 0f)
+                margin = 0f;
+
+            return maxX >= -margin
+                && minX <= rootWidth + margin
+                && maxY >= -margin
+                && minY <= rootHeight + margin;
+        }
+
+        /// <summary>
+        /// 相机视口外轮廓裁剪状态机（空间双边距滞回 + 离屏宽限帧）：
+        /// - 未开启态仅当原始投影框进入 [−enterMargin, root+enterMargin] 时开启，预热首次材质加载且避免边缘截断；
+        /// - 已开启态只要仍在更宽的 [−exitMargin, root+exitMargin] 内即清零离屏计数并保活，消除镜头边缘微抖引发的反复销毁重建；
+        /// - 连续超出退出边距或位于相机背面达 graceFrames 帧后再关闭释放临时 RT 与子网格。
+        /// </summary>
+        public static bool UpdateViewportOutlineState(
+            bool currentlyInViewport,
+            ref int offscreenFrames,
+            bool anyInFront,
+            float minX,
+            float minY,
+            float maxX,
+            float maxY,
+            float rootWidth,
+            float rootHeight,
+            float enterMargin,
+            float exitMargin,
+            int graceFrames)
+        {
+            if (graceFrames < 0)
+                graceFrames = 0;
+            if (exitMargin < enterMargin)
+                exitMargin = enterMargin;
+
+            if (!currentlyInViewport)
+            {
+                offscreenFrames = 0;
+                if (!anyInFront)
+                    return false;
+
+                return IsRectInsideMargin(minX, minY, maxX, maxY, rootWidth, rootHeight, enterMargin);
+            }
+
+            if (anyInFront && IsRectInsideMargin(minX, minY, maxX, maxY, rootWidth, rootHeight, exitMargin))
+            {
+                offscreenFrames = 0;
+                return true;
+            }
+
+            offscreenFrames++;
+            if (offscreenFrames >= graceFrames)
+            {
+                offscreenFrames = 0;
+                return false;
+            }
+
+            return true;
+        }
+
+        public static bool ShouldReuseCachedProjection(
+            bool hasCache,
+            int framesSinceLastSample,
+            int maxReuseFrames,
+            bool cameraPoseUnchanged,
+            bool rootSizeUnchanged,
+            bool targetPosUnchanged,
+            bool forceRefresh)
+        {
+            if (forceRefresh
+                || !hasCache
+                || !cameraPoseUnchanged
+                || !rootSizeUnchanged
+                || !targetPosUnchanged)
+            {
+                return false;
+            }
+
+            if (maxReuseFrames <= 0 || framesSinceLastSample < 0 || framesSinceLastSample >= maxReuseFrames)
+                return false;
+
+            return true;
         }
 
         public static bool ShouldReuseCachedHover(

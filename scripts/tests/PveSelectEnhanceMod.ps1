@@ -166,11 +166,13 @@ $hrStaleSession = -not $reuseHoverMethod.Invoke($null, [object[]]@($true, [int]2
 $hrNaN = -not $reuseHoverMethod.Invoke($null, [object[]]@($true, [int]3, [int]3, [int]4, [int]4, [int]0, [int]10, [single]500, [single]300, [single]::NaN, [single]300, $true, $true))
 Assert-True ($hrOk -and $hrMoved -and $hrCamMoved -and $hrVisChanged -and $hrStaleTarget -and $hrFrameCap -and $hrStaleSession -and $hrNaN) "BoardHitTestEngine.ShouldReuseCachedHover 覆盖静态复用、指针/相机/可见数/会话/目标/周期/NaN 失效边界"
 
-# 7) BoardOutlinePolicy 原生轮廓所有权让权与异步材质加载竞态收敛
+# 7) BoardOutlinePolicy 路线 B 状态门控（Eligible 不开轮廓）、原生让权与异步材质加载竞态收敛
 $policyType = $asm.GetType("PveSelectEnhanceMod.BoardOutlinePolicy")
 $stateEnum = $asm.GetType("PveSelectEnhanceMod.BoardTargetVisualState")
 $actionEnum = $asm.GetType("PveSelectEnhanceMod.OutlineSyncAction")
 $resolveState = $policyType.GetMethod("ResolveVisualState")
+$shouldShowForState = $policyType.GetMethod("ShouldShowOutlineForState")
+$shouldUpdateInFlight = $policyType.GetMethod("ShouldUpdateInFlightIntent")
 $decideSync = $policyType.GetMethod("DecideSyncAction")
 $decideAsync = $policyType.GetMethod("DecideAsyncCompletionAction")
 $isBackdrop = $policyType.GetMethod("IsFullscreenNonInteractiveBackdrop")
@@ -180,6 +182,7 @@ $stEligible = [Enum]::Parse($stateEnum, "Eligible")
 $stSelected = [Enum]::Parse($stateEnum, "Selected")
 $stHovered = [Enum]::Parse($stateEnum, "Hovered")
 $stHoveredSel = [Enum]::Parse($stateEnum, "HoveredSelected")
+$stUnavailHover = [Enum]::Parse($stateEnum, "UnavailableHovered")
 
 $actNone = [Enum]::Parse($actionEnum, "None")
 $actApply = [Enum]::Parse($actionEnum, "ApplyState")
@@ -191,21 +194,34 @@ $vsOk = ($resolveState.Invoke($null, @($false, $false)) -eq $stEligible) `
     -and ($resolveState.Invoke($null, @($false, $true)) -eq $stSelected) `
     -and ($resolveState.Invoke($null, @($true, $true)) -eq $stHoveredSel)
 
-$syncApply = $decideSync.Invoke($null, @($true, $false, $false, $false, $stNone, $stEligible)) -eq $actApply
+$showStateOk = (-not $shouldShowForState.Invoke($null, @($stNone))) `
+    -and (-not $shouldShowForState.Invoke($null, @($stEligible))) `
+    -and $shouldShowForState.Invoke($null, @($stSelected)) `
+    -and $shouldShowForState.Invoke($null, @($stHovered)) `
+    -and $shouldShowForState.Invoke($null, @($stHoveredSel)) `
+    -and $shouldShowForState.Invoke($null, @($stUnavailHover))
+
+$syncEligibleNoop = $decideSync.Invoke($null, @($true, $false, $false, $false, $stNone, $stEligible)) -eq $actNone
+$syncEligibleClearOwned = $decideSync.Invoke($null, @($true, $false, $true, $false, $stHovered, $stEligible)) -eq $actClear
+$syncApplyHover = $decideSync.Invoke($null, @($true, $false, $false, $false, $stNone, $stHovered)) -eq $actApply
+$syncApplySelected = $decideSync.Invoke($null, @($true, $false, $false, $false, $stNone, $stSelected)) -eq $actApply
+$syncApplyUnavail = $decideSync.Invoke($null, @($true, $false, $false, $false, $stNone, $stUnavailHover)) -eq $actApply
 $syncNoop = $decideSync.Invoke($null, @($true, $false, $true, $false, $stHovered, $stHovered)) -eq $actNone
-$syncInFlightSuppress = $decideSync.Invoke($null, @($true, $false, $true, $true, $stNone, $stEligible)) -eq $actNone
-$syncInFlightHoverSuppress = $decideSync.Invoke($null, @($true, $false, $true, $true, $stNone, $stHovered)) -eq $actNone
-$syncNativeHandoff = $decideSync.Invoke($null, @($true, $true, $true, $false, $stEligible, $stHovered)) -eq $actRelease
-$syncNativeHandoffInFlight = $decideSync.Invoke($null, @($true, $true, $true, $true, $stNone, $stEligible)) -eq $actRelease
-$syncHideClear = $decideSync.Invoke($null, @($false, $false, $true, $false, $stEligible, $stEligible)) -eq $actClear
-$syncHideClearInFlight = $decideSync.Invoke($null, @($false, $false, $true, $true, $stNone, $stEligible)) -eq $actClear
+$syncInFlightSuppress = $decideSync.Invoke($null, @($true, $false, $true, $true, $stNone, $stHovered)) -eq $actNone
+$syncInFlightHoverSuppress = $decideSync.Invoke($null, @($true, $false, $true, $true, $stNone, $stUnavailHover)) -eq $actNone
+$syncNativeHandoff = $decideSync.Invoke($null, @($true, $true, $true, $false, $stSelected, $stHovered)) -eq $actRelease
+$syncNativeHandoffInFlight = $decideSync.Invoke($null, @($true, $true, $true, $true, $stNone, $stUnavailHover)) -eq $actRelease
+$syncHideClear = $decideSync.Invoke($null, @($false, $false, $true, $false, $stSelected, $stSelected)) -eq $actClear
+$syncHideClearInFlight = $decideSync.Invoke($null, @($false, $false, $true, $true, $stNone, $stHovered)) -eq $actClear
 $syncHideUnowned = $decideSync.Invoke($null, @($false, $false, $false, $false, $stNone, $stNone)) -eq $actNone
 
-$asyncStaleSession = $decideAsync.Invoke($null, @([int]1, [int]2, $true, $false, $true, $stEligible, [int]1, [int]1)) -eq $actClear
-$asyncHidden = $decideAsync.Invoke($null, @([int]2, [int]2, $false, $false, $true, $stEligible, [int]1, [int]1)) -eq $actClear
-$asyncNativeTookOver = $decideAsync.Invoke($null, @([int]2, [int]2, $true, $true, $true, $stEligible, [int]1, [int]1)) -eq $actRelease
-$asyncStateChanged = $decideAsync.Invoke($null, @([int]2, [int]2, $true, $false, $true, $stHovered, [int]1, [int]2)) -eq $actApply
-$asyncFreshOk = $decideAsync.Invoke($null, @([int]2, [int]2, $true, $false, $true, $stEligible, [int]1, [int]1)) -eq $actNone
+$asyncStaleSession = $decideAsync.Invoke($null, @([int]1, [int]2, $true, $false, $true, $stHovered, [int]1, [int]1)) -eq $actClear
+$asyncHidden = $decideAsync.Invoke($null, @([int]2, [int]2, $false, $false, $true, $stHovered, [int]1, [int]1)) -eq $actClear
+$asyncDroppedToEligible = $decideAsync.Invoke($null, @([int]2, [int]2, $true, $false, $true, $stEligible, [int]1, [int]2)) -eq $actClear
+$asyncUnavailLeft = $decideAsync.Invoke($null, @([int]2, [int]2, $true, $false, $false, $stNone, [int]1, [int]2)) -eq $actClear
+$asyncNativeTookOver = $decideAsync.Invoke($null, @([int]2, [int]2, $true, $true, $true, $stUnavailHover, [int]1, [int]1)) -eq $actRelease
+$asyncStateChanged = $decideAsync.Invoke($null, @([int]2, [int]2, $true, $false, $true, $stHoveredSel, [int]1, [int]2)) -eq $actApply
+$asyncFreshOk = $decideAsync.Invoke($null, @([int]2, [int]2, $true, $false, $true, $stUnavailHover, [int]1, [int]1)) -eq $actNone
 
 $bdFullOk = $isBackdrop.Invoke($null, @($true, $true, $false, [single]1920, [single]1080, [single]1920, [single]1080))
 $bdBarBlocked = -not $isBackdrop.Invoke($null, @($true, $true, $false, [single]1600, [single]220, [single]1920, [single]1080))
@@ -235,7 +251,59 @@ $defUnfocused = -not $shouldConsume.Invoke($null, @($true, [int]3, [int]3, $true
 $defMarkActive = -not $shouldConsume.Invoke($null, @($true, [int]3, [int]3, $true, $true, $true, $false))
 $defMarkConsumed = -not $shouldConsume.Invoke($null, @($true, [int]3, [int]3, $true, $true, $false, $true))
 
-Assert-True ($vsOk -and $syncApply -and $syncNoop -and $syncInFlightSuppress -and $syncInFlightHoverSuppress -and $syncNativeHandoff -and $syncNativeHandoffInFlight -and $syncHideClear -and $syncHideClearInFlight -and $syncHideUnowned -and $asyncStaleSession -and $asyncHidden -and $asyncNativeTookOver -and $asyncStateChanged -and $asyncFreshOk -and $bdFullOk -and $bdBarBlocked -and $bdBtnBlocked -and $clickHiddenSelectedAuto -and $clickHiddenUnselectedAuto -and $clickHiddenSelectedNoAuto -and $clickVisibleSelectedAuto -and $restoreHiddenSelected -and $restoreHiddenUnselected -and $restoreVisibleSelected -and $restoreHiddenNoAuto -and $defOk -and $defNoPending -and $defStaleVer -and $defInactive -and $defUnfocused -and $defMarkActive -and $defMarkConsumed) "BoardOutlinePolicy 原生让权、在途去重防风暴、异步加载竞态清零、全屏遮罩边界、隐藏态点选保留弹回与延迟点击会话门控"
+$inFlightReclaim = $shouldUpdateInFlight.Invoke($null, @($true, $true, $false, $false, $stNone, $stUnavailHover))
+$inFlightStateChange = $shouldUpdateInFlight.Invoke($null, @($true, $true, $false, $true, $stHovered, $stHoveredSel))
+$inFlightSameNoop = -not $shouldUpdateInFlight.Invoke($null, @($true, $true, $false, $true, $stUnavailHover, $stUnavailHover))
+$inFlightEligibleSkip = -not $shouldUpdateInFlight.Invoke($null, @($true, $true, $false, $false, $stNone, $stEligible))
+$inFlightNativeSkip = -not $shouldUpdateInFlight.Invoke($null, @($true, $true, $true, $false, $stNone, $stUnavailHover))
+$inFlightNotLoadingSkip = -not $shouldUpdateInFlight.Invoke($null, @($false, $true, $false, $false, $stNone, $stUnavailHover))
+# 完整 A->B->A 在途状态转移：恢复所有权并递增 opVersion 后，异步回调落地应 ApplyState 而非 ClearOutline
+$asyncReclaimedApply = $decideAsync.Invoke($null, @([int]2, [int]2, $true, $false, $true, $stUnavailHover, [int]1, [int]3)) -eq $actApply
+
+Assert-True ($vsOk -and $showStateOk -and $inFlightReclaim -and $inFlightStateChange -and $inFlightSameNoop -and $inFlightEligibleSkip -and $inFlightNativeSkip -and $inFlightNotLoadingSkip -and $asyncReclaimedApply -and $syncEligibleNoop -and $syncEligibleClearOwned -and $syncApplyHover -and $syncApplySelected -and $syncApplyUnavail -and $syncNoop -and $syncInFlightSuppress -and $syncInFlightHoverSuppress -and $syncNativeHandoff -and $syncNativeHandoffInFlight -and $syncHideClear -and $syncHideClearInFlight -and $syncHideUnowned -and $asyncStaleSession -and $asyncHidden -and $asyncDroppedToEligible -and $asyncUnavailLeft -and $asyncNativeTookOver -and $asyncStateChanged -and $asyncFreshOk -and $bdFullOk -and $bdBarBlocked -and $bdBtnBlocked -and $clickHiddenSelectedAuto -and $clickHiddenUnselectedAuto -and $clickHiddenSelectedNoAuto -and $clickVisibleSelectedAuto -and $restoreHiddenSelected -and $restoreHiddenUnselected -and $restoreVisibleSelected -and $restoreHiddenNoAuto -and $defOk -and $defNoPending -and $defStaleVer -and $defInactive -and $defUnfocused -and $defMarkActive -and $defMarkConsumed) "BoardOutlinePolicy 路线 B 状态门控（Eligible 不开轮廓）、A->B->A 在途恢复、不可选怪异步防残留、原生让权与延迟点击会话门控"
+
+# 7b) 相机视口外轮廓裁剪滞回状态机（Enter/Exit 空间死区 + 离屏宽限帧 + 相机背面 + NaN 保护）
+$updateViewport = $hitType.GetMethod("UpdateViewportOutlineState")
+
+# 未开启态在 EnterMargin(90) 外不激活，进入 EnterMargin 内即提前开启
+$vpArgs = [object[]]@($false, [int]0, $true, [single]-200, [single]100, [single]-120, [single]200, [single]1920, [single]1080, [single]90, [single]220, [int]3)
+$vpOut0 = $updateViewport.Invoke($null, $vpArgs)
+$vpArgs = [object[]]@($false, [int]0, $true, [single]-150, [single]100, [single]-80, [single]200, [single]1920, [single]1080, [single]90, [single]220, [int]3)
+$vpEnter = $updateViewport.Invoke($null, $vpArgs)
+
+# 已开启态退回到 (-90, -220) 死区仍保活且离屏计数归零，防止边缘微抖
+$vpArgs = [object[]]@($true, [int]2, $true, [single]-240, [single]100, [single]-180, [single]200, [single]1920, [single]1080, [single]90, [single]220, [int]3)
+$vpDeadzone = $updateViewport.Invoke($null, $vpArgs)
+$vpDeadzoneCnt = [int]$vpArgs[1]
+
+# 彻底超出 ExitMargin(-220) 后需连续 graceFrames(3) 帧才关闭；中途回屏立刻清零
+$vpArgs = [object[]]@($true, [int]0, $true, [single]-350, [single]100, [single]-260, [single]200, [single]1920, [single]1080, [single]90, [single]220, [int]3)
+$vpGrace1 = $updateViewport.Invoke($null, $vpArgs); $vpCnt1 = [int]$vpArgs[1]
+$vpArgs = [object[]]@($true, $vpCnt1, $true, [single]-350, [single]100, [single]-260, [single]200, [single]1920, [single]1080, [single]90, [single]220, [int]3)
+$vpGrace2 = $updateViewport.Invoke($null, $vpArgs); $vpCnt2 = [int]$vpArgs[1]
+$vpArgs = [object[]]@($true, $vpCnt2, $true, [single]-350, [single]100, [single]-260, [single]200, [single]1920, [single]1080, [single]90, [single]220, [int]3)
+$vpGrace3 = $updateViewport.Invoke($null, $vpArgs); $vpCnt3 = [int]$vpArgs[1]
+
+# 相机背面 (anyInFront=false) 与 NaN 同样按宽限关闭且不可开启
+$vpArgs = [object[]]@($false, [int]0, $false, [single]100, [single]100, [single]200, [single]200, [single]1920, [single]1080, [single]90, [single]220, [int]2)
+$vpBehindOff = -not $updateViewport.Invoke($null, $vpArgs)
+$vpArgs = [object[]]@($true, [int]1, $false, [single]100, [single]100, [single]200, [single]200, [single]1920, [single]1080, [single]90, [single]220, [int]2)
+$vpBehindClose = -not $updateViewport.Invoke($null, $vpArgs)
+$vpArgs = [object[]]@($false, [int]0, $true, [single]::NaN, [single]100, [single]200, [single]200, [single]1920, [single]1080, [single]90, [single]220, [int]2)
+$vpNanOff = -not $updateViewport.Invoke($null, $vpArgs)
+
+Assert-True ((-not $vpOut0) -and $vpEnter -and $vpDeadzone -and ($vpDeadzoneCnt -eq 0) -and $vpGrace1 -and ($vpCnt1 -eq 1) -and $vpGrace2 -and ($vpCnt2 -eq 2) -and (-not $vpGrace3) -and ($vpCnt3 -eq 0) -and $vpBehindOff -and $vpBehindClose -and $vpNanOff) "BoardHitTestEngine.UpdateViewportOutlineState 覆盖进出双滞回死区、离屏宽限帧、相机背面与 NaN 边界"
+
+# 7c) 静帧 8 角点投影节流复用边界
+$reuseProj = $hitType.GetMethod("ShouldReuseCachedProjection")
+$prOk = $reuseProj.Invoke($null, @($true, [int]5, [int]12, $true, $true, $true, $false))
+$prNoCache = -not $reuseProj.Invoke($null, @($false, [int]0, [int]12, $true, $true, $true, $false))
+$prCamMoved = -not $reuseProj.Invoke($null, @($true, [int]1, [int]12, $false, $true, $true, $false))
+$prRootResized = -not $reuseProj.Invoke($null, @($true, [int]1, [int]12, $true, $false, $true, $false))
+$prTargetMoved = -not $reuseProj.Invoke($null, @($true, [int]1, [int]12, $true, $true, $false, $false))
+$prForceClick = -not $reuseProj.Invoke($null, @($true, [int]1, [int]12, $true, $true, $true, $true))
+$prCapHit = -not $reuseProj.Invoke($null, @($true, [int]12, [int]12, $true, $true, $true, $false))
+Assert-True ($prOk -and $prNoCache -and $prCamMoved -and $prRootResized -and $prTargetMoved -and $prForceClick -and $prCapHit) "BoardHitTestEngine.ShouldReuseCachedProjection 覆盖静帧复用、相机/屏幕/目标移动、周期刷新与点击强刷"
 
 # 8) MonsterOrderTracker：ActionWeight 主序 + SpawnSeq 次序（含 ID 回绕、跨怪种同权重交错、Hero 槽位绝对不变）
 $entryType = $asm.GetType("PveSelectEnhanceMod.MonsterOrderSnapshotEntry")

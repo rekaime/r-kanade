@@ -17,11 +17,12 @@ using UnityEngine;
 namespace PveSelectEnhanceMod
 {
     /// <summary>
-    /// 棋盘直点选怪子模块（方案 A：原生轮廓描边 CharacterOutlineController + 旁路 FairyGUI 名称浮标）：
-    /// - 候选怪待选态呈现柔和冷白轮廓描边，鼠标 Hover 切换为游戏原版同款 HDR 橙色轮廓高亮 + 顶部名称浮标，已选态切换为翠绿轮廓 + ✓ 浮标；
+    /// 棋盘直点选怪子模块（路线 B：Hover/已选原生轮廓描边 CharacterOutlineController + 惰性旁路 FairyGUI 名称浮标）：
+    /// - 普通待选态（Eligible）不常驻 3D 轮廓与 2D 浮标，将怪海同时活跃轮廓硬封顶在 O(1)（Hover 1 只 + 已选 1~3 只）；
+    /// - 鼠标 Hover 可选候选怪切为原版同款 HDR 橙色轮廓高亮 + 顶部名称浮标，已选态切换为翠绿轮廓 + ✓ 浮标（带相机视口外滞回裁剪）；
+    /// - 鼠标 Hover 不在选框内的存活地图怪时，仅按需经 3D 射线单槽显示暗淡低透明橙色轮廓（不弹浮标、零额外每帧投影），点击不触发操作；
+    /// - 静帧 8 角点投影节流 + 2D 浮标惰性创建，大幅削减怪海 CPU 投影与开窗 FairyGUI 分配；
     /// - 缺少 CharacterOutlineController 或材质加载异常的目标自动降级为旁路 FairyGUI 圆角框，不修改怪物 Prefab 或原生材质；
-    /// - 命中判定对齐宿主真源：优先 BattleSceneController.inst.mainCamera + "Character" 层 3D 射线，未命中时回退至真实 SpriteRenderer 2D 投影包围盒；
-    /// - UI 阻挡放行对齐 FreeCameraObject：放行非交互层与 BattleInfoPanel.com_AttrInfos 纯展示血条，但严格拦截 com_AttrInfos 内可点击的 Buff 详情区（graph_ShowBuff / list_Buff）、真实按钮、卡槽、列表与其他 Mod 面板；
     /// - 严格追踪轮廓所有权、在途异步加载去重与版本戳：开启原生标记光标、离场、失焦、多指/系统手势中断、热重载关闭或卸载时即时精确还原，绝不残留轮廓或污染原生高亮。
     /// </summary>
     internal sealed class BoardClickSelector
@@ -32,20 +33,21 @@ namespace PveSelectEnhanceMod
         private const float MaxBoxWidth = 250f;
         private const float MaxBoxHeight = 260f;
         private const float RedrawSizeEpsilon = 1.5f;
+        private const float PositionMoveEpsilon = 0.5f;
         private const float CornerRadius = 14f;
         private const float RaycastMaxDistance = 999f;
         private const int HoverRaycastRefreshFrames = 10;
+        private const int ProjectionRefreshFrames = 12;
         private const int MaxColliderCacheEntries = 256;
+        private const int MaxNonCandidateOutlineSlots = 64;
         private const int UnityTouchPhaseCanceled = 4;
 
-        // 3D 轮廓描边 HDR 配色（Hover 橙色与游戏原生 CharacterAnimator.set_Marked 完全一致）
-        private static readonly Color OutlineEligibleColor = new Color(0.55f, 0.92f, 1.15f, 1.0f);
+        // 3D 轮廓描边配色（Hover 橙色与游戏原生 CharacterAnimator.set_Marked 完全一致；不可选暗橙同时压低 RGB 避开 Bloom 并降低 Alpha）
         private static readonly Color OutlineHoverOrangeColor = new Color(1.741101f, 0.6051623f, 0.0f, 1.0f);
+        private static readonly Color OutlineUnavailableDimOrangeColor = new Color(0.55f, 0.24f, 0.06f, 0.42f);
         private static readonly Color OutlineSelectedGreenColor = new Color(0.20f, 1.45f, 0.65f, 1.0f);
 
         // 2D 名称浮标与兜底圆角框配色
-        private static readonly Color FallbackEligibleLineColor = new Color(0.88f, 0.95f, 1.00f, 0.86f);
-        private static readonly Color FallbackEligibleFillColor = new Color(0.88f, 0.95f, 1.00f, 0.05f);
         private static readonly Color BadgeHoverOrangeColor = new Color(1.00f, 0.57f, 0.08f, 1.00f);
         private static readonly Color FallbackHoverFillColor = new Color(1.00f, 0.57f, 0.08f, 0.16f);
         private static readonly Color BadgeSelectedGreenColor = new Color(0.16f, 0.84f, 0.45f, 0.98f);
@@ -108,13 +110,42 @@ namespace PveSelectEnhanceMod
             public BoardTargetVisualState LastUiState;
             public float LastW;
             public float LastH;
+            public bool HasLastPos;
+            public float LastX;
+            public float LastY;
+            public bool IsActiveInScene;
+            public bool HasProjectionCache;
+            public int ProjectionCacheFramesReused;
+            public Vector3 CachedWorldPos;
+            public bool RawAnyInFront;
+            public float RawMinX;
+            public float RawMinY;
+            public float RawMaxX;
+            public float RawMaxY;
+            public bool InOutlineViewport;
+            public int OffscreenGraceFrames;
             public bool HasValidRect;
             public BoardHitTestEngine.ProjectedTargetRect Rect;
+        }
+
+        private sealed class NonCandidateOutlineSlot
+        {
+            public int ControllerInstanceId;
+            public Character CharacterInst;
+            public CharacterAnimator Animator;
+            public CharacterOutlineController OutlineController;
+            public bool ModOwnsOutline;
+            public bool OutlineLoadInFlight;
+            public bool OutlineFailed;
+            public int OutlineOpVersion;
+            public BoardTargetVisualState DesiredOutlineState;
+            public BoardTargetVisualState AppliedOutlineState;
         }
 
         private readonly ModLogger _log;
         private readonly Action<CandidateItem> _onCandidateClicked;
         private readonly Func<HashSet<long>> _readSelectedIds;
+        private readonly Func<Character, bool> _isAliveMonsterCharacter;
         private readonly EventCallback1 _onStageTouchBegin;
         private readonly EventCallback1 _onStageTouchEnd;
         private readonly Action _onPostLateRenderTick;
@@ -122,6 +153,8 @@ namespace PveSelectEnhanceMod
         private readonly List<BoardTargetWrapper> _wrappers = new List<BoardTargetWrapper>();
         private readonly List<BoardHitTestEngine.ProjectedTargetRect> _visibleRects = new List<BoardHitTestEngine.ProjectedTargetRect>();
         private readonly Dictionary<int, int> _colliderIdToWrapperIndex = new Dictionary<int, int>();
+        private readonly Dictionary<int, Character> _colliderIdToNonCandidate = new Dictionary<int, Character>();
+        private readonly Dictionary<int, NonCandidateOutlineSlot> _nonCandidateSlots = new Dictionary<int, NonCandidateOutlineSlot>();
         private readonly object[] _raycastAllArgs = new object[3];
         private readonly object[] _raycastSingleArgs = new object[4];
         private readonly object[] _getTouchArgs = new object[1];
@@ -129,6 +162,7 @@ namespace PveSelectEnhanceMod
         private BattleSelectMonsterWindow _window;
         private UIBattleSelectMonsterWindow _view;
         private GComponent _hostLayer;
+        private NonCandidateOutlineSlot _activeNonCandidateSlot;
 
         private int _sessionVersion;
         private int _characterLayerMask = -1;
@@ -154,6 +188,14 @@ namespace PveSelectEnhanceMod
         private Quaternion _hoverCacheCamRot;
         private float _hoverCacheCamFov;
         private int _hoverCacheResult = -1;
+        private Character _hoverCacheNonCandidate;
+        private bool _hasProjCameraAnchor;
+        private Camera _projAnchorCamera;
+        private Vector3 _projAnchorCamPos;
+        private Quaternion _projAnchorCamRot;
+        private float _projAnchorCamFov;
+        private float _projAnchorRootW;
+        private float _projAnchorRootH;
         private bool _tickDisabled;
         private bool _tickErrorLogged;
         private bool _raycastErrorLogged;
@@ -167,11 +209,13 @@ namespace PveSelectEnhanceMod
         public BoardClickSelector(
             ModLogger log,
             Action<CandidateItem> onCandidateClicked,
-            Func<HashSet<long>> readSelectedIds)
+            Func<HashSet<long>> readSelectedIds,
+            Func<Character, bool> isAliveMonsterCharacter = null)
         {
             _log = log;
             _onCandidateClicked = onCandidateClicked;
             _readSelectedIds = readSelectedIds;
+            _isAliveMonsterCharacter = isAliveMonsterCharacter;
             _onStageTouchBegin = HandleStageTouchBegin;
             _onStageTouchEnd = HandleStageTouchEnd;
             _onPostLateRenderTick = HandlePostLateRenderTick;
@@ -244,7 +288,6 @@ namespace PveSelectEnhanceMod
                     outlineControllerCount++;
 
                 BoardTargetWrapper wrapper = CreateWrapper(item, anim, outlineCtrl, hasNativeOutline);
-                host.AddChild(wrapper.Root);
                 int wrapperIdx = _wrappers.Count;
                 _wrappers.Add(wrapper);
                 CacheCandidateCollidersSafe(item.CharacterInst, wrapperIdx, characterLayerMask, _colliderIdToWrapperIndex);
@@ -253,6 +296,7 @@ namespace PveSelectEnhanceMod
             if (_wrappers.Count == 0)
             {
                 _colliderIdToWrapperIndex.Clear();
+                _colliderIdToNonCandidate.Clear();
                 host.RemoveFromParent();
                 host.Dispose();
                 return;
@@ -264,6 +308,9 @@ namespace PveSelectEnhanceMod
             _hostLayer = host;
             _hoveredCandidateIndex = -1;
             InvalidateHoverCache();
+            _hasProjCameraAnchor = false;
+            _projAnchorCamera = null;
+            _activeNonCandidateSlot = null;
             _trackingPointer = false;
             _trackingTouchId = -1;
             _hasPendingClick = false;
@@ -290,6 +337,8 @@ namespace PveSelectEnhanceMod
             _hasPendingClick = false;
             _hoveredCandidateIndex = -1;
             InvalidateHoverCache();
+            _hasProjCameraAnchor = false;
+            _projAnchorCamera = null;
             _isActiveVisible = false;
 
             ClearAllModOutlines();
@@ -306,6 +355,9 @@ namespace PveSelectEnhanceMod
             _wrappers.Clear();
             _visibleRects.Clear();
             _colliderIdToWrapperIndex.Clear();
+            _colliderIdToNonCandidate.Clear();
+            _nonCandidateSlots.Clear();
+            _activeNonCandidateSlot = null;
 
             if (_hostLayer != null && !_hostLayer.isDisposed)
             {
@@ -334,12 +386,27 @@ namespace PveSelectEnhanceMod
             _isActiveVisible = false;
             _hoveredCandidateIndex = -1;
             InvalidateHoverCache();
+            _hasProjCameraAnchor = false;
+            _projAnchorCamera = null;
             _trackingPointer = false;
             _trackingTouchId = -1;
             _hasPendingClick = false;
             if (hadVisuals || _hostLayer != null)
             {
                 ClearAllModOutlines();
+                for (int i = 0; i < _wrappers.Count; i++)
+                {
+                    BoardTargetWrapper w = _wrappers[i];
+                    if (w == null) continue;
+                    w.HasProjectionCache = false;
+                    w.HasValidRect = false;
+                    w.InOutlineViewport = false;
+                    w.OffscreenGraceFrames = 0;
+                    if (w.Root != null && !w.Root.isDisposed && w.Root.visible)
+                    {
+                        w.Root.visible = false;
+                    }
+                }
                 if (_hostLayer != null && !_hostLayer.isDisposed)
                 {
                     _hostLayer.visible = false;
@@ -354,6 +421,7 @@ namespace PveSelectEnhanceMod
             _hoverCacheVisibleCount = 0;
             _hoverCacheCamera = null;
             _hoverCacheResult = -1;
+            _hoverCacheNonCandidate = null;
         }
 
         public void Tick(bool onlyWhenHidden, bool allowInteract = true)
@@ -517,25 +585,121 @@ namespace PveSelectEnhanceMod
             _visibleRects.Clear();
 
             float stageH = GetStageHeightSafe();
+            ReadCameraPoseSafe(cam, out Vector3 camPos, out Quaternion camRot, out float camFov);
+
+            bool projCameraUnchanged = _hasProjCameraAnchor
+                && ReferenceEquals(_projAnchorCamera, cam)
+                && (camPos - _projAnchorCamPos).sqrMagnitude <= 1e-6f
+                && Math.Abs(Quaternion.Dot(camRot, _projAnchorCamRot)) >= 0.999999f
+                && Math.Abs(camFov - _projAnchorCamFov) <= 0.01f;
+            bool projRootUnchanged = _hasProjCameraAnchor
+                && Math.Abs(root.width - _projAnchorRootW) <= 0.5f
+                && Math.Abs(root.height - _projAnchorRootH) <= 0.5f;
+
+            if (!projCameraUnchanged || !projRootUnchanged)
+            {
+                _hasProjCameraAnchor = true;
+                _projAnchorCamera = cam;
+                _projAnchorCamPos = camPos;
+                _projAnchorCamRot = camRot;
+                _projAnchorCamFov = camFov;
+                _projAnchorRootW = root.width;
+                _projAnchorRootH = root.height;
+            }
+
+            bool forceProjectionRefresh = _hasPendingClick;
             for (int i = 0; i < _wrappers.Count; i++)
             {
                 BoardTargetWrapper w = _wrappers[i];
                 bool btnSelectable = w.Candidate.Button != null && !w.Candidate.Button.isDisposed && w.Candidate.Button.touchable;
-                if (btnSelectable && TryProjectCandidateSafe(cam, root, stageH, w, out BoardHitTestEngine.ProjectedTargetRect rect))
+                if (btnSelectable && TryReadCandidateWorldPosSafe(w.Candidate.CharacterInst, out Vector3 worldPos))
                 {
-                    w.HasValidRect = true;
-                    w.Rect = rect;
-                    w.Root.visible = true;
-                    w.Root.SetXY(rect.X, rect.Y);
-                    _visibleRects.Add(rect);
+                    w.IsActiveInScene = true;
+                    bool targetPosUnchanged = w.HasProjectionCache
+                        && (worldPos - w.CachedWorldPos).sqrMagnitude <= 1e-4f;
+
+                    bool reuseProjection = BoardHitTestEngine.ShouldReuseCachedProjection(
+                        w.HasProjectionCache,
+                        w.ProjectionCacheFramesReused,
+                        ProjectionRefreshFrames,
+                        projCameraUnchanged,
+                        projRootUnchanged,
+                        targetPosUnchanged,
+                        forceProjectionRefresh);
+
+                    if (reuseProjection)
+                    {
+                        w.ProjectionCacheFramesReused++;
+                    }
+                    else
+                    {
+                        bool hadPrevCache = w.HasProjectionCache;
+                        TryProjectCandidateSafe(
+                            cam,
+                            root,
+                            stageH,
+                            w,
+                            out BoardHitTestEngine.ProjectedTargetRect rect,
+                            out bool hasValidRect,
+                            out bool anyInFront,
+                            out float rawMinX,
+                            out float rawMinY,
+                            out float rawMaxX,
+                            out float rawMaxY);
+
+                        bool globalRefresh = !hadPrevCache
+                            || !projCameraUnchanged
+                            || !projRootUnchanged
+                            || forceProjectionRefresh;
+                        w.HasValidRect = hasValidRect;
+                        w.Rect = rect;
+                        w.RawAnyInFront = anyInFront;
+                        w.RawMinX = rawMinX;
+                        w.RawMinY = rawMinY;
+                        w.RawMaxX = rawMaxX;
+                        w.RawMaxY = rawMaxY;
+                        w.CachedWorldPos = worldPos;
+                        w.HasProjectionCache = true;
+                        w.ProjectionCacheFramesReused = globalRefresh ? (i % ProjectionRefreshFrames) : 0;
+                    }
+
+                    // 无论是否复用投影缓存，每帧推进视口裁剪滞回与离屏宽限计数，保证镜头停下后屏外已选怪能如期释放 RT
+                    int offscreenFrames = w.OffscreenGraceFrames;
+                    w.InOutlineViewport = BoardHitTestEngine.UpdateViewportOutlineState(
+                        w.InOutlineViewport,
+                        ref offscreenFrames,
+                        w.RawAnyInFront,
+                        w.RawMinX,
+                        w.RawMinY,
+                        w.RawMaxX,
+                        w.RawMaxY,
+                        root.width,
+                        root.height,
+                        BoardHitTestEngine.OutlineViewportEnterMargin,
+                        BoardHitTestEngine.OutlineViewportExitMargin,
+                        BoardHitTestEngine.OutlineOffscreenGraceFrames);
+                    w.OffscreenGraceFrames = offscreenFrames;
+
+                    if (w.HasValidRect)
+                    {
+                        _visibleRects.Add(w.Rect);
+                    }
                 }
                 else
                 {
+                    w.IsActiveInScene = false;
+                    w.HasProjectionCache = false;
                     w.HasValidRect = false;
-                    w.Root.visible = false;
+                    w.InOutlineViewport = false;
+                    w.OffscreenGraceFrames = 0;
+                    if (w.Root != null && !w.Root.isDisposed && w.Root.visible)
+                    {
+                        w.Root.visible = false;
+                    }
                 }
             }
 
+            Character hoveredNonCandidate = null;
             bool appFocused = TryCheckAppFocused();
             if (!appFocused)
             {
@@ -547,7 +711,14 @@ namespace PveSelectEnhanceMod
             }
             else
             {
-                _hoveredCandidateIndex = ResolveHoveredCandidate(cam, root, stageH);
+                _hoveredCandidateIndex = ResolveHoveredTarget(
+                    cam,
+                    root,
+                    stageH,
+                    camPos,
+                    camRot,
+                    camFov,
+                    out hoveredNonCandidate);
             }
 
             HashSet<long> selectedIds = _readSelectedIds != null ? _readSelectedIds() : null;
@@ -555,35 +726,58 @@ namespace PveSelectEnhanceMod
             for (int i = 0; i < _wrappers.Count; i++)
             {
                 BoardTargetWrapper w = _wrappers[i];
-                bool candidateActive = w.Candidate.Button != null
-                    && !w.Candidate.Button.isDisposed
-                    && w.Candidate.Button.touchable
-                    && IsCandidateActiveInSceneSafe(w.Candidate.CharacterInst);
-
-                if (!candidateActive)
+                if (!w.IsActiveInScene)
                 {
                     if (w.HasNativeOutline)
                     {
                         SyncWrapperNativeOutline(w, shouldShow: false, BoardTargetVisualState.None);
                     }
-                    w.Root.visible = false;
+                    if (w.Root != null && !w.Root.isDisposed && w.Root.visible)
+                    {
+                        w.Root.visible = false;
+                    }
                     continue;
                 }
 
                 bool isSelected = selectedIds != null && selectedIds.Contains(w.Candidate.PlayerId);
                 bool isHovered = w.Candidate.Index == _hoveredCandidateIndex;
                 BoardTargetVisualState targetState = BoardOutlinePolicy.ResolveVisualState(isHovered, isSelected);
+                bool showVisual = BoardOutlinePolicy.ShouldShowOutlineForState(targetState);
 
                 if (w.HasNativeOutline)
                 {
-                    SyncWrapperNativeOutline(w, shouldShow: true, targetState);
+                    bool allowOutlineByViewport = isHovered || w.InOutlineViewport;
+                    SyncWrapperNativeOutline(w, shouldShow: showVisual && allowOutlineByViewport, targetState);
                 }
 
-                if (w.HasValidRect)
+                if (showVisual && w.HasValidRect)
                 {
-                    ApplyWrapperOverlayUi(w, targetState);
+                    EnsureWrapperOverlayCreated(w);
+                    if (w.Root != null && !w.Root.isDisposed)
+                    {
+                        if (!w.HasLastPos
+                            || Math.Abs(w.Rect.X - w.LastX) > PositionMoveEpsilon
+                            || Math.Abs(w.Rect.Y - w.LastY) > PositionMoveEpsilon)
+                        {
+                            w.Root.SetXY(w.Rect.X, w.Rect.Y);
+                            w.LastX = w.Rect.X;
+                            w.LastY = w.Rect.Y;
+                            w.HasLastPos = true;
+                        }
+                        if (!w.Root.visible)
+                        {
+                            w.Root.visible = true;
+                        }
+                        ApplyWrapperOverlayUi(w, targetState);
+                    }
+                }
+                else if (w.Root != null && !w.Root.isDisposed && w.Root.visible)
+                {
+                    w.Root.visible = false;
                 }
             }
+
+            SyncNonCandidateHoverOutline(hoveredNonCandidate);
 
             if (_hasPendingClick)
             {
@@ -612,7 +806,7 @@ namespace PveSelectEnhanceMod
             if (IsUnityObjectAliveSafe(cam) && stageH > 1f)
             {
                 Vector3 unityScreenPos = new Vector3(upStagePos.x, stageH - upStagePos.y, 0f);
-                hitCandidateIndex = TryRaycastCandidate(cam, unityScreenPos);
+                hitCandidateIndex = TryRaycastTarget(cam, unityScreenPos, allowNonCandidate: false, out _);
             }
 
             if (hitCandidateIndex < 0)
@@ -639,8 +833,17 @@ namespace PveSelectEnhanceMod
             }
         }
 
-        private int ResolveHoveredCandidate(Camera cam, GRoot root, float stageH)
+        private int ResolveHoveredTarget(
+            Camera cam,
+            GRoot root,
+            float stageH,
+            Vector3 camPos,
+            Quaternion camRot,
+            float camFov,
+            out Character nonCandidateMonster)
         {
+            nonCandidateMonster = null;
+
             if (IsPointerOnBlockingUi(overrideTarget: null))
             {
                 InvalidateHoverCache();
@@ -653,13 +856,12 @@ namespace PveSelectEnhanceMod
                 return -1;
             }
 
-            ReadCameraPoseSafe(cam, out Vector3 camPos, out Quaternion camRot, out float camFov);
             bool cameraPoseUnchanged = _hasHoverCache
                 && ReferenceEquals(_hoverCacheCamera, cam)
                 && (camPos - _hoverCacheCamPos).sqrMagnitude <= 1e-6f
                 && Math.Abs(Quaternion.Dot(camRot, _hoverCacheCamRot)) >= 0.999999f
                 && Math.Abs(camFov - _hoverCacheCamFov) <= 0.01f;
-            bool cachedTargetValid = IsCachedHoverTargetStillValid(_hoverCacheResult);
+            bool cachedTargetValid = IsCachedHoverTargetStillValid(_hoverCacheResult, _hoverCacheNonCandidate);
 
             if (BoardHitTestEngine.ShouldReuseCachedHover(
                 _hasHoverCache,
@@ -677,15 +879,19 @@ namespace PveSelectEnhanceMod
                 cachedTargetValid))
             {
                 _hoverCacheFramesReused++;
+                nonCandidateMonster = _hoverCacheResult < 0 ? _hoverCacheNonCandidate : null;
                 return _hoverCacheResult;
             }
 
-            int result = TryRaycastCandidate(cam, unityScreenPos);
+            int result = TryRaycastTarget(cam, unityScreenPos, allowNonCandidate: true, out Character rayNonCandidate);
             if (result < 0)
             {
                 Vector2 localPos = root.GlobalToLocal(stagePos);
                 result = BoardHitTestEngine.PickCandidateAt(localPos.x, localPos.y, _visibleRects);
             }
+
+            // 合法候选怪绝对优先：命中候选时丢弃同射线上的非候选怪
+            nonCandidateMonster = result < 0 ? rayNonCandidate : null;
 
             _hasHoverCache = true;
             _hoverCacheSessionVersion = _sessionVersion;
@@ -697,27 +903,35 @@ namespace PveSelectEnhanceMod
             _hoverCacheCamRot = camRot;
             _hoverCacheCamFov = camFov;
             _hoverCacheResult = result;
+            _hoverCacheNonCandidate = nonCandidateMonster;
             return result;
         }
 
-        private bool IsCachedHoverTargetStillValid(int candidateIndex)
+        private bool IsCachedHoverTargetStillValid(int candidateIndex, Character nonCandidate)
         {
-            if (candidateIndex < 0)
-                return true;
-
-            for (int i = 0; i < _wrappers.Count; i++)
+            if (candidateIndex >= 0)
             {
-                BoardTargetWrapper w = _wrappers[i];
-                if (w.Candidate.Index != candidateIndex)
-                    continue;
+                for (int i = 0; i < _wrappers.Count; i++)
+                {
+                    BoardTargetWrapper w = _wrappers[i];
+                    if (w.Candidate.Index != candidateIndex)
+                        continue;
 
-                return w.Candidate.Button != null
-                    && !w.Candidate.Button.isDisposed
-                    && w.Candidate.Button.touchable
-                    && IsCandidateActiveInSceneSafe(w.Candidate.CharacterInst);
+                    return w.Candidate.Button != null
+                        && !w.Candidate.Button.isDisposed
+                        && w.Candidate.Button.touchable
+                        && IsCandidateActiveInSceneSafe(w.Candidate.CharacterInst);
+                }
+
+                return false;
             }
 
-            return false;
+            if (!ReferenceEquals(nonCandidate, null))
+            {
+                return IsNonCandidateMonsterHoverableSafe(nonCandidate);
+            }
+
+            return true;
         }
 
         private void HandleStageTouchBegin(EventContext ctx)
@@ -848,14 +1062,18 @@ namespace PveSelectEnhanceMod
 
             bool nativeMarked = IsNativeMarkedSafe(w.Animator);
 
-            // 材质首次异步加载在途期间仅更新最新目标态与操作序号，绝不每帧重发 SetOutline/GetMaterial
-            if (w.OutlineLoadInFlight && shouldShow && !nativeMarked && desiredState != BoardTargetVisualState.None)
+            // 材质首次异步加载在途期间，若目标重新变为需要展示（A→B→A 划回）或状态变化，即时恢复所有权与版本戳，绝不重发 SetOutline/GetMaterial
+            if (BoardOutlinePolicy.ShouldUpdateInFlightIntent(
+                w.OutlineLoadInFlight,
+                shouldShow,
+                nativeMarked,
+                w.ModOwnsOutline,
+                w.DesiredOutlineState,
+                desiredState))
             {
-                if (w.DesiredOutlineState != desiredState)
-                {
-                    w.DesiredOutlineState = desiredState;
-                    w.OutlineOpVersion++;
-                }
+                w.ModOwnsOutline = true;
+                w.DesiredOutlineState = desiredState;
+                w.OutlineOpVersion++;
             }
 
             OutlineSyncAction action = BoardOutlinePolicy.DecideSyncAction(
@@ -987,6 +1205,22 @@ namespace PveSelectEnhanceMod
                         break;
 
                     case OutlineSyncAction.ClearOutline:
+                        if (expectedSession != _sessionVersion
+                            && TryResolveCurrentSessionOwnerForController(ctrl, out BoardTargetVisualState activeOwnerState, out bool activeOwnerInFlight))
+                        {
+                            w.ModOwnsOutline = false;
+                            w.DesiredOutlineState = BoardTargetVisualState.None;
+                            w.AppliedOutlineState = BoardTargetVisualState.None;
+                            if (!activeOwnerInFlight && BoardOutlinePolicy.ShouldShowOutlineForState(activeOwnerState))
+                            {
+                                UniTask.Awaiter ownerRestore = StartSetOutlineSafe(ctrl, true, ResolveOutlineColor(activeOwnerState));
+                                if (ownerRestore.IsCompleted)
+                                {
+                                    CompleteAwaiterSafe(ownerRestore);
+                                }
+                            }
+                            break;
+                        }
                         ForceClearOutlineSyncSafe(ctrl);
                         w.ModOwnsOutline = false;
                         w.DesiredOutlineState = BoardTargetVisualState.None;
@@ -1081,12 +1315,385 @@ namespace PveSelectEnhanceMod
             }
         }
 
+        private bool TryResolveCurrentSessionOwnerForController(
+            CharacterOutlineController ctrl,
+            out BoardTargetVisualState desiredState,
+            out bool loadInFlight)
+        {
+            for (int i = 0; i < _wrappers.Count; i++)
+            {
+                BoardTargetWrapper w = _wrappers[i];
+                if (w != null && w.HasNativeOutline && w.ModOwnsOutline && ReferenceEquals(w.OutlineController, ctrl))
+                {
+                    desiredState = w.DesiredOutlineState;
+                    loadInFlight = w.OutlineLoadInFlight;
+                    return true;
+                }
+            }
+
+            foreach (KeyValuePair<int, NonCandidateOutlineSlot> kv in _nonCandidateSlots)
+            {
+                NonCandidateOutlineSlot s = kv.Value;
+                if (s != null && s.ModOwnsOutline && ReferenceEquals(s.OutlineController, ctrl))
+                {
+                    desiredState = s.DesiredOutlineState;
+                    loadInFlight = s.OutlineLoadInFlight;
+                    return true;
+                }
+            }
+
+            desiredState = BoardTargetVisualState.None;
+            loadInFlight = false;
+            return false;
+        }
+
+        private void SyncNonCandidateHoverOutline(Character hoveredNonCandidate)
+        {
+            NonCandidateOutlineSlot targetSlot = null;
+
+            // hoveredNonCandidate 已在同帧 ResolveHoveredTarget 中通过存活与可见校验，避免同帧重复扫表
+            if (IsUnityObjectAliveSafe(hoveredNonCandidate))
+            {
+                if (_activeNonCandidateSlot != null
+                    && ReferenceEquals(_activeNonCandidateSlot.CharacterInst, hoveredNonCandidate)
+                    && IsUnityObjectAliveSafe(_activeNonCandidateSlot.OutlineController))
+                {
+                    targetSlot = _activeNonCandidateSlot;
+                }
+                else
+                {
+                    CharacterAnimator anim = ResolveCharacterAnimatorSafe(hoveredNonCandidate);
+                    CharacterOutlineController ctrl = ResolveOutlineControllerSafe(hoveredNonCandidate, anim);
+                    if (IsUnityObjectAliveSafe(ctrl))
+                    {
+                        int ctrlId = GetUnityObjectInstanceIdSafe(ctrl);
+                        if (_nonCandidateSlots.TryGetValue(ctrlId, out NonCandidateOutlineSlot existing))
+                        {
+                            existing.CharacterInst = hoveredNonCandidate;
+                            existing.Animator = anim;
+                            existing.OutlineController = ctrl;
+                            targetSlot = existing;
+                        }
+                        else
+                        {
+                            if (_nonCandidateSlots.Count >= MaxNonCandidateOutlineSlots)
+                            {
+                                PruneIdleNonCandidateSlots();
+                            }
+
+                            if (_nonCandidateSlots.Count < MaxNonCandidateOutlineSlots)
+                            {
+                                targetSlot = new NonCandidateOutlineSlot
+                                {
+                                    ControllerInstanceId = ctrlId,
+                                    CharacterInst = hoveredNonCandidate,
+                                    Animator = anim,
+                                    OutlineController = ctrl
+                                };
+                                _nonCandidateSlots[ctrlId] = targetSlot;
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (_activeNonCandidateSlot != null && !ReferenceEquals(_activeNonCandidateSlot, targetSlot))
+            {
+                SyncNonCandidateSlotOutline(_activeNonCandidateSlot, shouldShow: false, BoardTargetVisualState.None);
+                _activeNonCandidateSlot = null;
+            }
+
+            if (targetSlot != null)
+            {
+                _activeNonCandidateSlot = targetSlot;
+                if (!targetSlot.OutlineFailed)
+                {
+                    SyncNonCandidateSlotOutline(targetSlot, shouldShow: true, BoardTargetVisualState.UnavailableHovered);
+                }
+            }
+        }
+
+        private void PruneIdleNonCandidateSlots()
+        {
+            List<int> removeKeys = null;
+            foreach (KeyValuePair<int, NonCandidateOutlineSlot> kv in _nonCandidateSlots)
+            {
+                NonCandidateOutlineSlot s = kv.Value;
+                bool deadCtrl = s != null && !IsUnityObjectAliveSafe(s.OutlineController);
+                if (s == null
+                    || deadCtrl
+                    || (!s.ModOwnsOutline && !s.OutlineLoadInFlight && !ReferenceEquals(s, _activeNonCandidateSlot)))
+                {
+                    if (removeKeys == null) removeKeys = new List<int>();
+                    removeKeys.Add(kv.Key);
+                }
+            }
+
+            if (removeKeys == null)
+                return;
+
+            for (int i = 0; i < removeKeys.Count; i++)
+            {
+                _nonCandidateSlots.Remove(removeKeys[i]);
+            }
+        }
+
+        private void SyncNonCandidateSlotOutline(
+            NonCandidateOutlineSlot slot,
+            bool shouldShow,
+            BoardTargetVisualState desiredState)
+        {
+            if (slot == null)
+                return;
+
+            if (!IsUnityObjectAliveSafe(slot.OutlineController))
+            {
+                slot.ModOwnsOutline = false;
+                slot.OutlineLoadInFlight = false;
+                slot.DesiredOutlineState = BoardTargetVisualState.None;
+                slot.AppliedOutlineState = BoardTargetVisualState.None;
+                return;
+            }
+
+            bool nativeMarked = IsNativeMarkedSafe(slot.Animator);
+
+            if (BoardOutlinePolicy.ShouldUpdateInFlightIntent(
+                slot.OutlineLoadInFlight,
+                shouldShow,
+                nativeMarked,
+                slot.ModOwnsOutline,
+                slot.DesiredOutlineState,
+                desiredState))
+            {
+                slot.ModOwnsOutline = true;
+                slot.DesiredOutlineState = desiredState;
+                slot.OutlineOpVersion++;
+            }
+
+            OutlineSyncAction action = BoardOutlinePolicy.DecideSyncAction(
+                shouldShow,
+                nativeMarked,
+                slot.ModOwnsOutline,
+                slot.OutlineLoadInFlight,
+                slot.AppliedOutlineState,
+                desiredState);
+
+            switch (action)
+            {
+                case OutlineSyncAction.ReleaseOwnershipOnly:
+                    slot.ModOwnsOutline = false;
+                    slot.DesiredOutlineState = BoardTargetVisualState.None;
+                    slot.AppliedOutlineState = BoardTargetVisualState.None;
+                    slot.OutlineOpVersion++;
+                    break;
+
+                case OutlineSyncAction.ClearOutline:
+                    ClearNonCandidateSlotOutline(slot);
+                    break;
+
+                case OutlineSyncAction.ApplyState:
+                    ApplyNonCandidateSlotOutline(slot, desiredState);
+                    break;
+            }
+        }
+
+        private void ApplyNonCandidateSlotOutline(NonCandidateOutlineSlot slot, BoardTargetVisualState desiredState)
+        {
+            CharacterOutlineController ctrl = slot.OutlineController;
+            if (!IsUnityObjectAliveSafe(ctrl))
+                return;
+
+            Color targetColor = ResolveOutlineColor(desiredState);
+            slot.DesiredOutlineState = desiredState;
+            slot.ModOwnsOutline = true;
+            slot.OutlineOpVersion++;
+
+            int expectedSession = _sessionVersion;
+            int expectedOp = slot.OutlineOpVersion;
+
+            try
+            {
+                UniTask.Awaiter awaiter = StartSetOutlineSafe(ctrl, true, targetColor);
+                if (awaiter.IsCompleted)
+                {
+                    CompleteAwaiterSafe(awaiter);
+                    if (!AreOutlineMaterialsReadySafe(ctrl))
+                    {
+                        TrySafeClearOutlineBeforeDegrade(ctrl, slot.Animator);
+                        MarkNonCandidateSlotFailed(slot);
+                        return;
+                    }
+                    slot.OutlineLoadInFlight = false;
+                    slot.AppliedOutlineState = desiredState;
+                    return;
+                }
+
+                slot.OutlineLoadInFlight = true;
+                slot.AppliedOutlineState = BoardTargetVisualState.None;
+                awaiter.OnCompleted(() => OnNonCandidateOutlineAsyncCompleted(ctrl, slot.Animator, slot, expectedSession, expectedOp, awaiter));
+            }
+            catch
+            {
+                TrySafeClearOutlineBeforeDegrade(ctrl, slot.Animator);
+                MarkNonCandidateSlotFailed(slot);
+            }
+        }
+
+        private void OnNonCandidateOutlineAsyncCompleted(
+            CharacterOutlineController ctrl,
+            CharacterAnimator anim,
+            NonCandidateOutlineSlot slot,
+            int expectedSession,
+            int expectedOp,
+            UniTask.Awaiter awaiter)
+        {
+            slot.OutlineLoadInFlight = false;
+
+            try
+            {
+                CompleteAwaiterSafe(awaiter);
+            }
+            catch
+            {
+                TrySafeClearOutlineBeforeDegrade(ctrl, anim);
+                MarkNonCandidateSlotFailed(slot);
+                return;
+            }
+
+            if (!IsUnityObjectAliveSafe(ctrl))
+                return;
+
+            if (!AreOutlineMaterialsReadySafe(ctrl))
+            {
+                TrySafeClearOutlineBeforeDegrade(ctrl, anim);
+                MarkNonCandidateSlotFailed(slot);
+                return;
+            }
+
+            bool nativeMarked = IsNativeMarkedSafe(anim);
+            OutlineSyncAction action = BoardOutlinePolicy.DecideAsyncCompletionAction(
+                expectedSession,
+                _sessionVersion,
+                _isActiveVisible,
+                nativeMarked,
+                slot.ModOwnsOutline,
+                slot.DesiredOutlineState,
+                expectedOp,
+                slot.OutlineOpVersion);
+
+            try
+            {
+                switch (action)
+                {
+                    case OutlineSyncAction.ReleaseOwnershipOnly:
+                        slot.ModOwnsOutline = false;
+                        slot.DesiredOutlineState = BoardTargetVisualState.None;
+                        slot.AppliedOutlineState = BoardTargetVisualState.None;
+                        UniTask.Awaiter restoreAwaiter = StartSetOutlineSafe(ctrl, true, OutlineHoverOrangeColor);
+                        if (restoreAwaiter.IsCompleted)
+                        {
+                            CompleteAwaiterSafe(restoreAwaiter);
+                        }
+                        break;
+
+                    case OutlineSyncAction.ClearOutline:
+                        if (expectedSession != _sessionVersion
+                            && TryResolveCurrentSessionOwnerForController(ctrl, out BoardTargetVisualState activeOwnerState, out bool activeOwnerInFlight))
+                        {
+                            slot.ModOwnsOutline = false;
+                            slot.DesiredOutlineState = BoardTargetVisualState.None;
+                            slot.AppliedOutlineState = BoardTargetVisualState.None;
+                            if (!activeOwnerInFlight && BoardOutlinePolicy.ShouldShowOutlineForState(activeOwnerState))
+                            {
+                                UniTask.Awaiter ownerRestore = StartSetOutlineSafe(ctrl, true, ResolveOutlineColor(activeOwnerState));
+                                if (ownerRestore.IsCompleted)
+                                {
+                                    CompleteAwaiterSafe(ownerRestore);
+                                }
+                            }
+                            break;
+                        }
+                        ForceClearOutlineSyncSafe(ctrl);
+                        slot.ModOwnsOutline = false;
+                        slot.DesiredOutlineState = BoardTargetVisualState.None;
+                        slot.AppliedOutlineState = BoardTargetVisualState.None;
+                        break;
+
+                    case OutlineSyncAction.ApplyState:
+                        UniTask.Awaiter syncAwaiter = StartSetOutlineSafe(ctrl, true, ResolveOutlineColor(slot.DesiredOutlineState));
+                        if (syncAwaiter.IsCompleted)
+                        {
+                            CompleteAwaiterSafe(syncAwaiter);
+                            slot.AppliedOutlineState = slot.DesiredOutlineState;
+                        }
+                        break;
+
+                    default:
+                        slot.AppliedOutlineState = slot.DesiredOutlineState;
+                        break;
+                }
+            }
+            catch
+            {
+                TrySafeClearOutlineBeforeDegrade(ctrl, anim);
+                MarkNonCandidateSlotFailed(slot);
+            }
+        }
+
+        private static void MarkNonCandidateSlotFailed(NonCandidateOutlineSlot slot)
+        {
+            if (slot == null)
+                return;
+
+            slot.OutlineFailed = true;
+            slot.ModOwnsOutline = false;
+            slot.OutlineLoadInFlight = false;
+            slot.DesiredOutlineState = BoardTargetVisualState.None;
+            slot.AppliedOutlineState = BoardTargetVisualState.None;
+        }
+
+        private void ClearNonCandidateSlotOutline(NonCandidateOutlineSlot slot)
+        {
+            if (slot == null)
+                return;
+
+            bool owned = slot.ModOwnsOutline;
+            slot.ModOwnsOutline = false;
+            slot.DesiredOutlineState = BoardTargetVisualState.None;
+            slot.AppliedOutlineState = BoardTargetVisualState.None;
+            slot.OutlineOpVersion++;
+
+            if (!owned || !IsUnityObjectAliveSafe(slot.OutlineController))
+                return;
+
+            if (IsNativeMarkedSafe(slot.Animator))
+                return;
+
+            try
+            {
+                if (AreOutlineMaterialsReadySafe(slot.OutlineController) || ReadOutlineActiveFlagSafe(slot.OutlineController))
+                {
+                    ForceClearOutlineSyncSafe(slot.OutlineController);
+                }
+            }
+            catch (Exception ex)
+            {
+                _log?.Warn("清除不可选怪物悬停轮廓失败：" + ex.Message);
+            }
+        }
+
         private void ClearAllModOutlines()
         {
             for (int i = 0; i < _wrappers.Count; i++)
             {
                 ClearWrapperOutline(_wrappers[i]);
             }
+
+            foreach (KeyValuePair<int, NonCandidateOutlineSlot> kv in _nonCandidateSlots)
+            {
+                ClearNonCandidateSlotOutline(kv.Value);
+            }
+            _activeNonCandidateSlot = null;
         }
 
         private static Color ResolveOutlineColor(BoardTargetVisualState state)
@@ -1098,13 +1705,15 @@ namespace PveSelectEnhanceMod
                     return OutlineHoverOrangeColor;
                 case BoardTargetVisualState.Selected:
                     return OutlineSelectedGreenColor;
+                case BoardTargetVisualState.UnavailableHovered:
+                    return OutlineUnavailableDimOrangeColor;
                 default:
-                    return OutlineEligibleColor;
+                    return OutlineHoverOrangeColor;
             }
         }
 
         // =====================================================================
-        // 旁路 2D 浮标（名称提示牌）与无原生轮廓目标的圆角框兜底
+        // 旁路 2D 浮标（名称提示牌）与无原生轮廓目标的圆角框兜底（惰性按需创建）
         // =====================================================================
 
         private static BoardTargetWrapper CreateWrapper(
@@ -1113,17 +1722,27 @@ namespace PveSelectEnhanceMod
             CharacterOutlineController outlineCtrl,
             bool hasNativeOutline)
         {
+            return new BoardTargetWrapper
+            {
+                Candidate = item,
+                Animator = anim,
+                OutlineController = outlineCtrl,
+                HasNativeOutline = hasNativeOutline,
+                CachedRenderers = CollectCandidateRenderersSafe(item.CharacterInst, outlineCtrl),
+                LastUiState = BoardTargetVisualState.None
+            };
+        }
+
+        private void EnsureWrapperOverlayCreated(BoardTargetWrapper w)
+        {
+            if (w == null || w.Root != null || _hostLayer == null || _hostLayer.isDisposed)
+                return;
+
             GComponent root = new GComponent();
-            root.name = "cesium-board-target-" + item.PlayerId;
+            root.name = "cesium-board-target-" + w.Candidate.PlayerId;
             root.opaque = false;
             root.touchable = false;
             root.visible = false;
-
-            GGraph frame = new GGraph();
-            frame.touchable = false;
-            frame.visible = false;
-            frame.SetXY(0f, 0f);
-            root.AddChild(frame);
 
             GGraph labelBg = new GGraph();
             labelBg.touchable = false;
@@ -1147,23 +1766,32 @@ namespace PveSelectEnhanceMod
             label.textFormat = tf;
             root.AddChild(label);
 
-            return new BoardTargetWrapper
-            {
-                Candidate = item,
-                Animator = anim,
-                OutlineController = outlineCtrl,
-                HasNativeOutline = hasNativeOutline,
-                CachedRenderers = CollectCandidateRenderersSafe(item.CharacterInst, outlineCtrl),
-                Root = root,
-                Frame = frame,
-                LabelBg = labelBg,
-                Label = label,
-                LastUiState = BoardTargetVisualState.None
-            };
+            _hostLayer.AddChild(root);
+            w.Root = root;
+            w.LabelBg = labelBg;
+            w.Label = label;
+            w.LastUiState = BoardTargetVisualState.None;
+            w.HasLastPos = false;
+        }
+
+        private static void EnsureWrapperFallbackFrameCreated(BoardTargetWrapper w)
+        {
+            if (w == null || w.Frame != null || w.Root == null || w.Root.isDisposed)
+                return;
+
+            GGraph frame = new GGraph();
+            frame.touchable = false;
+            frame.visible = false;
+            frame.SetXY(0f, 0f);
+            w.Root.AddChildAt(frame, 0);
+            w.Frame = frame;
         }
 
         private static void ApplyWrapperOverlayUi(BoardTargetWrapper w, BoardTargetVisualState state)
         {
+            if (w == null || w.Root == null || w.Root.isDisposed)
+                return;
+
             float width = w.Rect.Width;
             float height = w.Rect.Height;
             bool sizeChanged = Math.Abs(width - w.LastW) > RedrawSizeEpsilon || Math.Abs(height - w.LastH) > RedrawSizeEpsilon;
@@ -1177,6 +1805,15 @@ namespace PveSelectEnhanceMod
             w.LastUiState = state;
             w.Root.SetSize(width, height);
 
+            bool showActiveVisual = BoardOutlinePolicy.ShouldShowOutlineForState(state);
+            if (!showActiveVisual)
+            {
+                if (w.Frame != null && w.Frame.visible) w.Frame.visible = false;
+                if (w.Label != null) w.Label.visible = false;
+                if (w.LabelBg != null) w.LabelBg.visible = false;
+                return;
+            }
+
             Color accentColor;
             Color fillColor;
             float lineWidth;
@@ -1189,87 +1826,80 @@ namespace PveSelectEnhanceMod
                     accentColor = BadgeHoverOrangeColor;
                     fillColor = FallbackHoverFillColor;
                     break;
-                case BoardTargetVisualState.Selected:
+                default:
                     lineWidth = 4.0f;
                     accentColor = BadgeSelectedGreenColor;
                     fillColor = FallbackSelectedFillColor;
                     break;
-                default:
-                    lineWidth = 2.5f;
-                    accentColor = FallbackEligibleLineColor;
-                    fillColor = FallbackEligibleFillColor;
-                    break;
             }
 
-            // 方案 A：原生轮廓描边正常可用时隐藏 2D 矩形框，保持原版画风；无原生轮廓组件时自动降级绘制圆角框
+            // 原生轮廓描边正常可用时零 2D 框体；无原生轮廓组件时仅在 Hover/Selected 态按需创建并绘制圆角框
             if (!w.HasNativeOutline)
             {
-                w.Frame.visible = true;
-                w.Frame.SetSize(width, height);
-                w.Frame.shape.DrawRoundRect(
-                    lineWidth,
-                    accentColor,
-                    fillColor,
-                    CornerRadius,
-                    CornerRadius,
-                    CornerRadius,
-                    CornerRadius);
+                EnsureWrapperFallbackFrameCreated(w);
+                if (w.Frame != null)
+                {
+                    w.Frame.visible = true;
+                    w.Frame.SetSize(width, height);
+                    w.Frame.shape.DrawRoundRect(
+                        lineWidth,
+                        accentColor,
+                        fillColor,
+                        CornerRadius,
+                        CornerRadius,
+                        CornerRadius,
+                        CornerRadius);
+                }
             }
-            else if (w.Frame.visible)
+            else if (w.Frame != null && w.Frame.visible)
             {
                 w.Frame.visible = false;
             }
 
-            bool showLabel = state == BoardTargetVisualState.Hovered
-                || state == BoardTargetVisualState.HoveredSelected
-                || state == BoardTargetVisualState.Selected;
+            string baseTitle = string.IsNullOrWhiteSpace(w.Candidate.OrdinText)
+                ? w.Candidate.DisplayName
+                : (w.Candidate.DisplayName + " " + w.Candidate.OrdinText);
+            string tagText = (state == BoardTargetVisualState.Selected || state == BoardTargetVisualState.HoveredSelected)
+                ? (baseTitle + " ✓")
+                : baseTitle;
 
-            if (showLabel)
-            {
-                string baseTitle = string.IsNullOrWhiteSpace(w.Candidate.OrdinText)
-                    ? w.Candidate.DisplayName
-                    : (w.Candidate.DisplayName + " " + w.Candidate.OrdinText);
-                string tagText = (state == BoardTargetVisualState.Selected || state == BoardTargetVisualState.HoveredSelected)
-                    ? (baseTitle + " ✓")
-                    : baseTitle;
+            w.Label.text = tagText;
+            w.Label.color = (state == BoardTargetVisualState.Hovered || state == BoardTargetVisualState.HoveredSelected)
+                ? new Color(1.0f, 0.94f, 0.82f, 1f)
+                : Color.white;
+            w.Label.visible = true;
 
-                w.Label.text = tagText;
-                w.Label.color = (state == BoardTargetVisualState.Hovered || state == BoardTargetVisualState.HoveredSelected)
-                    ? new Color(1.0f, 0.94f, 0.82f, 1f)
-                    : Color.white;
-                w.Label.visible = true;
+            float padX = 10f;
+            float padY = 3f;
+            float bgW = w.Label.width + padX * 2f;
+            float bgH = w.Label.height + padY * 2f;
+            float bgX = (width - bgW) * 0.5f;
+            float bgY = -bgH - 4f;
 
-                float padX = 10f;
-                float padY = 3f;
-                float bgW = w.Label.width + padX * 2f;
-                float bgH = w.Label.height + padY * 2f;
-                float bgX = (width - bgW) * 0.5f;
-                float bgY = -bgH - 4f;
+            w.LabelBg.SetXY(bgX, bgY);
+            w.LabelBg.SetSize(bgW, bgH);
+            w.LabelBg.shape.DrawRoundRect(
+                1.8f,
+                accentColor,
+                LabelBgColor,
+                8f, 8f, 8f, 8f);
+            w.LabelBg.visible = true;
 
-                w.LabelBg.SetXY(bgX, bgY);
-                w.LabelBg.SetSize(bgW, bgH);
-                w.LabelBg.shape.DrawRoundRect(
-                    1.8f,
-                    accentColor,
-                    LabelBgColor,
-                    8f, 8f, 8f, 8f);
-                w.LabelBg.visible = true;
-
-                w.Label.SetXY(bgX + padX, bgY + padY);
-            }
-            else
-            {
-                w.Label.visible = false;
-                w.LabelBg.visible = false;
-            }
+            w.Label.SetXY(bgX + padX, bgY + padY);
         }
 
         // =====================================================================
         // 3D "Character" 射线命中 + UI 阻挡放行 + 安全指针采样
         // =====================================================================
 
-        private int TryRaycastCandidate(Camera cam, Vector3 unityScreenPos)
+        private int TryRaycastTarget(
+            Camera cam,
+            Vector3 unityScreenPos,
+            bool allowNonCandidate,
+            out Character nonCandidateMonster)
         {
+            nonCandidateMonster = null;
+
             if (_raycastDisabled || _wrappers.Count == 0)
                 return -1;
 
@@ -1282,7 +1912,7 @@ namespace PveSelectEnhanceMod
                 if (mask == 0)
                     return -1;
 
-                return ExecuteCharacterRaycastSafe(cam, unityScreenPos, mask);
+                return ExecuteCharacterRaycastSafe(cam, unityScreenPos, mask, allowNonCandidate, out nonCandidateMonster);
             }
             catch (Exception ex)
             {
@@ -1633,6 +2263,12 @@ namespace PveSelectEnhanceMod
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
+        private static int GetUnityObjectInstanceIdSafe(UnityEngine.Object obj)
+        {
+            return obj != null ? obj.GetInstanceID() : 0;
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
         private static bool IsCandidateActiveInSceneSafe(Character ch)
         {
             if (ch == null || ch.cachedTrans == null)
@@ -1642,6 +2278,27 @@ namespace PveSelectEnhanceMod
             if (ch.characterObject != null && !ch.characterObject.gameObject.activeInHierarchy)
                 return false;
             return true;
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static bool TryReadCandidateWorldPosSafe(Character ch, out Vector3 worldPos)
+        {
+            if (!IsCandidateActiveInSceneSafe(ch))
+            {
+                worldPos = Vector3.zero;
+                return false;
+            }
+
+            worldPos = ch.cachedTrans.position;
+            return true;
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private bool IsNonCandidateMonsterHoverableSafe(Character ch)
+        {
+            if (!IsCandidateActiveInSceneSafe(ch))
+                return false;
+            return _isAliveMonsterCharacter != null && _isAliveMonsterCharacter(ch);
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
@@ -1812,8 +2469,11 @@ namespace PveSelectEnhanceMod
         private int ExecuteCharacterRaycastSafe(
             Camera cam,
             Vector3 unityScreenPos,
-            int layerMask)
+            int layerMask,
+            bool allowNonCandidate,
+            out Character nonCandidateMonster)
         {
+            nonCandidateMonster = null;
             if (cam == null || s_hitColliderProp == null)
                 return -1;
 
@@ -1829,26 +2489,46 @@ namespace PveSelectEnhanceMod
                 if (hits == null || hits.Length == 0)
                     return -1;
 
-                int bestIndex = -1;
-                float bestDistance = float.MaxValue;
+                int bestCandidateIndex = -1;
+                float bestCandidateDist = float.MaxValue;
+                Character bestNonCandidate = null;
+                float bestNonCandidateDist = float.MaxValue;
 
                 for (int i = 0; i < hits.Length; i++)
                 {
                     object hitObj = hits.GetValue(i);
                     if (hitObj == null) continue;
 
-                    int matched = MatchColliderToCandidateSafe(s_hitColliderProp.GetValue(hitObj, null) as Component, _wrappers, _colliderIdToWrapperIndex);
-                    if (matched < 0) continue;
+                    int matched = MatchColliderToTargetSafe(
+                        s_hitColliderProp.GetValue(hitObj, null) as Component,
+                        allowNonCandidate,
+                        out Character hitNonCandidate);
 
-                    float dist = s_hitDistanceProp != null ? (float)s_hitDistanceProp.GetValue(hitObj, null) : i;
-                    if (dist < bestDistance)
+                    if (matched >= 0)
                     {
-                        bestDistance = dist;
-                        bestIndex = matched;
+                        float dist = s_hitDistanceProp != null ? (float)s_hitDistanceProp.GetValue(hitObj, null) : i;
+                        if (dist < bestCandidateDist)
+                        {
+                            bestCandidateDist = dist;
+                            bestCandidateIndex = matched;
+                        }
+                    }
+                    else if (allowNonCandidate && hitNonCandidate != null)
+                    {
+                        float dist = s_hitDistanceProp != null ? (float)s_hitDistanceProp.GetValue(hitObj, null) : i;
+                        if (dist < bestNonCandidateDist)
+                        {
+                            bestNonCandidateDist = dist;
+                            bestNonCandidate = hitNonCandidate;
+                        }
                     }
                 }
 
-                return bestIndex;
+                if (bestCandidateIndex >= 0)
+                    return bestCandidateIndex;
+
+                nonCandidateMonster = bestNonCandidate;
+                return -1;
             }
 
             if (s_physicsRaycastSingleMethod != null && s_raycastHitType != null)
@@ -1860,7 +2540,10 @@ namespace PveSelectEnhanceMod
                 bool didHit = (bool)s_physicsRaycastSingleMethod.Invoke(null, _raycastSingleArgs);
                 if (didHit && _raycastSingleArgs[1] != null)
                 {
-                    return MatchColliderToCandidateSafe(s_hitColliderProp.GetValue(_raycastSingleArgs[1], null) as Component, _wrappers, _colliderIdToWrapperIndex);
+                    return MatchColliderToTargetSafe(
+                        s_hitColliderProp.GetValue(_raycastSingleArgs[1], null) as Component,
+                        allowNonCandidate,
+                        out nonCandidateMonster);
                 }
             }
 
@@ -1932,30 +2615,41 @@ namespace PveSelectEnhanceMod
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
-        private static int MatchColliderToCandidateSafe(
+        private int MatchColliderToTargetSafe(
             Component colliderComp,
-            List<BoardTargetWrapper> wrappers,
-            Dictionary<int, int> colliderCache)
+            bool allowNonCandidate,
+            out Character nonCandidateMonster)
         {
+            nonCandidateMonster = null;
             if (colliderComp == null)
                 return -1;
 
             int colliderId = colliderComp.GetInstanceID();
-            if (colliderCache != null && colliderCache.TryGetValue(colliderId, out int cachedWrapperIdx))
+            if (_colliderIdToWrapperIndex.TryGetValue(colliderId, out int cachedWrapperIdx))
             {
-                if (cachedWrapperIdx < 0 || cachedWrapperIdx >= wrappers.Count)
-                    return -1;
-
-                CandidateItem cached = wrappers[cachedWrapperIdx].Candidate;
-                if (cached.Button == null
-                    || cached.Button.isDisposed
-                    || !cached.Button.touchable
-                    || !IsCandidateActiveInSceneSafe(cached.CharacterInst))
+                if (cachedWrapperIdx >= 0 && cachedWrapperIdx < _wrappers.Count)
                 {
-                    return -1;
+                    CandidateItem cached = _wrappers[cachedWrapperIdx].Candidate;
+                    if (cached.Button == null
+                        || cached.Button.isDisposed
+                        || !cached.Button.touchable
+                        || !IsCandidateActiveInSceneSafe(cached.CharacterInst))
+                    {
+                        return -1;
+                    }
+
+                    return cached.Index;
                 }
 
-                return cached.Index;
+                if (allowNonCandidate
+                    && _colliderIdToNonCandidate.TryGetValue(colliderId, out Character cachedNonCand)
+                    && cachedNonCand != null
+                    && IsNonCandidateMonsterHoverableSafe(cachedNonCand))
+                {
+                    nonCandidateMonster = cachedNonCand;
+                }
+
+                return -1;
             }
 
             CharacterAnimator anim = colliderComp.GetComponentInChildren<CharacterAnimator>()
@@ -1965,9 +2659,9 @@ namespace PveSelectEnhanceMod
             if (owner != null)
             {
                 long ownerId = owner.player != null ? owner.player.Id : 0L;
-                for (int i = 0; i < wrappers.Count; i++)
+                for (int i = 0; i < _wrappers.Count; i++)
                 {
-                    CandidateItem c = wrappers[i].Candidate;
+                    CandidateItem c = _wrappers[i].Candidate;
                     if (ReferenceEquals(c.CharacterInst, owner) || (ownerId > 0L && c.PlayerId == ownerId))
                     {
                         foundWrapperIdx = i;
@@ -1976,24 +2670,42 @@ namespace PveSelectEnhanceMod
                 }
             }
 
-            if (colliderCache != null && colliderCache.Count < MaxColliderCacheEntries)
+            bool cachedWrapperEntry = false;
+            if (_colliderIdToWrapperIndex.Count < MaxColliderCacheEntries)
             {
-                colliderCache[colliderId] = foundWrapperIdx;
+                _colliderIdToWrapperIndex[colliderId] = foundWrapperIdx;
+                cachedWrapperEntry = true;
             }
 
-            if (foundWrapperIdx < 0)
-                return -1;
-
-            CandidateItem matched = wrappers[foundWrapperIdx].Candidate;
-            if (matched.Button == null
-                || matched.Button.isDisposed
-                || !matched.Button.touchable
-                || !IsCandidateActiveInSceneSafe(matched.CharacterInst))
+            if (foundWrapperIdx >= 0)
             {
-                return -1;
+                CandidateItem matched = _wrappers[foundWrapperIdx].Candidate;
+                if (matched.Button == null
+                    || matched.Button.isDisposed
+                    || !matched.Button.touchable
+                    || !IsCandidateActiveInSceneSafe(matched.CharacterInst))
+                {
+                    return -1;
+                }
+
+                return matched.Index;
             }
 
-            return matched.Index;
+            // 缓存值仅按静态 Monster 类型过滤，不固化瞬态存活/缩放隐藏态，防传送/出生动画瞬间命中永久污染缓存
+            Character staticMonsterOwner = (owner != null && owner.player != null && owner.player.characterType == CharacterType.Monster)
+                ? owner
+                : null;
+            if (cachedWrapperEntry && _colliderIdToNonCandidate.Count < MaxColliderCacheEntries)
+            {
+                _colliderIdToNonCandidate[colliderId] = staticMonsterOwner;
+            }
+
+            if (allowNonCandidate && staticMonsterOwner != null && IsNonCandidateMonsterHoverableSafe(staticMonsterOwner))
+            {
+                nonCandidateMonster = staticMonsterOwner;
+            }
+
+            return -1;
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
@@ -2122,17 +2834,30 @@ namespace PveSelectEnhanceMod
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
-        private static bool TryProjectCandidateSafe(
+        private static void TryProjectCandidateSafe(
             Camera cam,
             GRoot root,
             float stageH,
             BoardTargetWrapper wrapper,
-            out BoardHitTestEngine.ProjectedTargetRect rect)
+            out BoardHitTestEngine.ProjectedTargetRect rect,
+            out bool hasValidRect,
+            out bool anyInFront,
+            out float rawMinX,
+            out float rawMinY,
+            out float rawMaxX,
+            out float rawMaxY)
         {
             rect = default(BoardHitTestEngine.ProjectedTargetRect);
+            hasValidRect = false;
+            anyInFront = false;
+            rawMinX = 0f;
+            rawMinY = 0f;
+            rawMaxX = 0f;
+            rawMaxY = 0f;
+
             Character ch = wrapper.Candidate.CharacterInst;
             if (!IsCandidateActiveInSceneSafe(ch))
-                return false;
+                return;
 
             bool hasBounds = false;
             Bounds combined = default(Bounds);
@@ -2174,7 +2899,6 @@ namespace PveSelectEnhanceMod
             float maxX = float.MinValue;
             float maxY = float.MinValue;
             float minDepth = float.MaxValue;
-            bool anyInFront = false;
 
             for (int corner = 0; corner < 8; corner++)
             {
@@ -2199,7 +2923,12 @@ namespace PveSelectEnhanceMod
             }
 
             if (!anyInFront)
-                return false;
+                return;
+
+            rawMinX = minX;
+            rawMinY = minY;
+            rawMaxX = maxX;
+            rawMaxY = maxY;
 
             BoardHitTestEngine.ComputeClampedBox(
                 minX, minY, maxX, maxY,
@@ -2209,10 +2938,10 @@ namespace PveSelectEnhanceMod
                 out float bx, out float by, out float bw, out float bh);
 
             if (bx + bw < 0f || bx > root.width || by + bh < 0f || by > root.height)
-                return false;
+                return;
 
             rect = new BoardHitTestEngine.ProjectedTargetRect(wrapper.Candidate.Index, bx, by, bw, bh, minDepth);
-            return true;
+            hasValidRect = true;
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
