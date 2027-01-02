@@ -150,6 +150,22 @@ $rdCap = $rayDistMethod.Invoke($null, [object[]]@([single]999, [single]50000, [s
 $rdNaN = $rayDistMethod.Invoke($null, [object[]]@([single]999, [single]::NaN, [single]10000))
 Assert-True (($rdDefault -eq 999) -and ($rdFreeCam -eq 2500) -and ($rdCap -eq 10000) -and ($rdNaN -eq 999)) "BoardHitTestEngine.ComputeRaycastDistance 支持拉远视角动态射程与上下限保护"
 
+$dragThresholdMethod = $hitType.GetMethod("ResolveClickDragThreshold")
+$dtDesktop = $dragThresholdMethod.Invoke($null, [object[]]@($false))
+$dtTouch = $dragThresholdMethod.Invoke($null, [object[]]@($true))
+Assert-True (($dtDesktop -eq 8) -and ($dtTouch -eq 20)) "BoardHitTestEngine.ResolveClickDragThreshold 区分桌面 8px 与触屏 20px 拖拽阈值"
+
+$reuseHoverMethod = $hitType.GetMethod("ShouldReuseCachedHover")
+$hrOk = $reuseHoverMethod.Invoke($null, [object[]]@($true, [int]3, [int]3, [int]4, [int]4, [int]2, [int]10, [single]500, [single]300, [single]500.3, [single]300.2, $true, $true))
+$hrMoved = -not $reuseHoverMethod.Invoke($null, [object[]]@($true, [int]3, [int]3, [int]4, [int]4, [int]2, [int]10, [single]500, [single]300, [single]501, [single]300, $true, $true))
+$hrCamMoved = -not $reuseHoverMethod.Invoke($null, [object[]]@($true, [int]3, [int]3, [int]4, [int]4, [int]2, [int]10, [single]500, [single]300, [single]500, [single]300, $false, $true))
+$hrVisChanged = -not $reuseHoverMethod.Invoke($null, [object[]]@($true, [int]3, [int]3, [int]4, [int]3, [int]2, [int]10, [single]500, [single]300, [single]500, [single]300, $true, $true))
+$hrStaleTarget = -not $reuseHoverMethod.Invoke($null, [object[]]@($true, [int]3, [int]3, [int]4, [int]4, [int]2, [int]10, [single]500, [single]300, [single]500, [single]300, $true, $false))
+$hrFrameCap = -not $reuseHoverMethod.Invoke($null, [object[]]@($true, [int]3, [int]3, [int]4, [int]4, [int]10, [int]10, [single]500, [single]300, [single]500, [single]300, $true, $true))
+$hrStaleSession = -not $reuseHoverMethod.Invoke($null, [object[]]@($true, [int]2, [int]3, [int]4, [int]4, [int]0, [int]10, [single]500, [single]300, [single]500, [single]300, $true, $true))
+$hrNaN = -not $reuseHoverMethod.Invoke($null, [object[]]@($true, [int]3, [int]3, [int]4, [int]4, [int]0, [int]10, [single]500, [single]300, [single]::NaN, [single]300, $true, $true))
+Assert-True ($hrOk -and $hrMoved -and $hrCamMoved -and $hrVisChanged -and $hrStaleTarget -and $hrFrameCap -and $hrStaleSession -and $hrNaN) "BoardHitTestEngine.ShouldReuseCachedHover 覆盖静态复用、指针/相机/可见数/会话/目标/周期/NaN 失效边界"
+
 # 7) BoardOutlinePolicy 原生轮廓所有权让权与异步材质加载竞态收敛
 $policyType = $asm.GetType("PveSelectEnhanceMod.BoardOutlinePolicy")
 $stateEnum = $asm.GetType("PveSelectEnhanceMod.BoardTargetVisualState")

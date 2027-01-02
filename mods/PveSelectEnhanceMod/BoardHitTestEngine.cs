@@ -201,6 +201,52 @@ namespace PveSelectEnhanceMod
             return cameraFarClip > cap ? cap : cameraFarClip;
         }
 
+        public const float DesktopClickDragPixels = 8f;
+        public const float TouchClickDragPixels = 20f;
+
+        public static float ResolveClickDragThreshold(bool isTouchScreen)
+        {
+            return isTouchScreen ? TouchClickDragPixels : DesktopClickDragPixels;
+        }
+
+        public static bool ShouldReuseCachedHover(
+            bool hasCache,
+            int cachedSessionVersion,
+            int currentSessionVersion,
+            int cachedVisibleCount,
+            int currentVisibleCount,
+            int framesSinceLastSample,
+            int maxReuseFrames,
+            float lastScreenX,
+            float lastScreenY,
+            float curScreenX,
+            float curScreenY,
+            bool cameraPoseUnchanged,
+            bool cachedTargetStillValid)
+        {
+            if (!hasCache
+                || cachedSessionVersion != currentSessionVersion
+                || cachedVisibleCount != currentVisibleCount
+                || !cameraPoseUnchanged
+                || !cachedTargetStillValid)
+            {
+                return false;
+            }
+
+            if (maxReuseFrames <= 0 || framesSinceLastSample < 0 || framesSinceLastSample >= maxReuseFrames)
+                return false;
+
+            if (float.IsNaN(lastScreenX) || float.IsNaN(lastScreenY)
+                || float.IsNaN(curScreenX) || float.IsNaN(curScreenY))
+            {
+                return false;
+            }
+
+            float dx = curScreenX - lastScreenX;
+            float dy = curScreenY - lastScreenY;
+            return (dx * dx + dy * dy) <= 0.25f;
+        }
+
         public static bool IsClickNotDrag(float downX, float downY, float upX, float upY, float maxDragPixels = 8f)
         {
             if (float.IsNaN(downX) || float.IsNaN(downY) || float.IsNaN(upX) || float.IsNaN(upY))
